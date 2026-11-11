@@ -806,13 +806,18 @@ def _crown_key(P, k):
 
 
 def crown_previews(root, P):
-    """4.3 (D4.5): every crown's surface (crownData, the original's rebuildCrowns 7638) for the live objects and the
+    """4.3 (D4.5): visible crowns' surfaces (crownData, the original's rebuildCrowns 7638) for the live objects and the
     click, kept per crown while what it reads stays the same. {crown id: (key, MeshData or None, k.info)}"""
+    # Picking and brush occlusion call this too, outside rebuild()'s preview guard.
+    if not bpy.context.scene.hairmesh.live_preview:
+        return {}
     from ..core.crown import crownData
     st = session.state(root, P)
     cache = st.setdefault('crown_prev', {})
     out = {}
     for k in P.crowns():
+        if not edit.isVisible(P, k):
+            continue
         key = _crown_key(P, k)
         c = cache.get(k.id)
         if c is None or c[0] != key:
@@ -1166,7 +1171,7 @@ def rebuild(context, root, P=None):
         # of a wall row hides that wall alone, as the original's syncVisuals leaves a hidden surface's object
         # invisible, 12005); the group's eye hides the whole object below. A wall switched either way changes
         # what the mesh must show, so it is refilled
-        ks = [k for k in by_crown.get(gid, ()) if k.visible and crowns[k.id][1] is not None and crowns[k.id][1].faces]
+        ks = [k for k in by_crown.get(gid, ()) if k.id in crowns and crowns[k.id][1] is not None and crowns[k.id][1].faces]
         ts = [k for k in by_topo.get(gid, ()) if k.visible and topo[k.id][1] is not None and topo_shown(P, k)]
         want = (shown_key({sf.id: rev.get(sf.id, 0) for sf in surfs if sf.visible}) + (json.dumps([[k.id, crowns[k.id][0]] for k in ks]) if ks else '')
                 + (json.dumps([[k.id, topo[k.id][0]] for k in ts]) if ts else ''))

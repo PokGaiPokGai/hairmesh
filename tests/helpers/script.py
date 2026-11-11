@@ -889,10 +889,12 @@ def run_crown_op(P, i, a, rec, K, gsel, need, sel_last):
     if op == 'createCrown':
         CM.rebuild_dirty(P)
         k, msg = CT.createCrown(P, gsel, V3(*a['target']) if a.get('target') else None, V3(*a['normal']) if a.get('normal') else None, sym=a.get('sym') is not False)
-        toasts.append(msg); rendered()
-        if a.get('key') is not None:
-            K['crowns'][a['key']] = k
-        crown_frame(); record(crown=k.id)
+        toasts.append(msg)
+        if k is not None:
+            rendered()
+            if a.get('key') is not None:
+                K['crowns'][a['key']] = k
+        crown_frame(); record(crown=k.id if k is not None else None)
     elif op == 'addCrownCurve':
         CM.rebuild_dirty(P)
         c, msg = CT.addCrownCurve(P, gsel, crown(a['crown']))

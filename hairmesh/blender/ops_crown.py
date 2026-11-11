@@ -85,6 +85,9 @@ def make_crown(context, root, P, target, normal, report):
     sel = select.load(hm).prune(P)
     CM.rebuild_dirty(P)
     k, msg = CT.createCrown(P, sel, target, normal, sym=hm.crown_sym, head_shown=pick.head_visible(root))
+    if k is None:
+        report({'WARNING'}, msg)
+        return {'CANCELLED'}
     return finish(context, root, P, sel, report, msg, touch=crown_curve_ids(P, k))
 
 

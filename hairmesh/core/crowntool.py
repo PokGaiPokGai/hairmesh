@@ -51,6 +51,7 @@ CAME_OFF = 'Anchor came off the connector (Ctrl + drag slides along it)'
 NOTHING_TO_MIRROR = 'The crown has nothing on that side to mirror'
 SYM_OFF = 'Crown symmetry off — both halves are free'
 CLICK_HEAD = 'Click on the head (or press Create in the panel)'
+CROWN_FIT_FAILED = 'Could not fit a crown to the head. Set a visible head mesh and check its shape.'
 STAYS = 'A crown curve stays on its connector'
 
 
@@ -106,7 +107,7 @@ def crownFit(P, target, normal, head_shown=True):
     # port of crownFit (hair-modeler.clean.html:7649): fitting the reference to the head — the top of the head (rays
     # from above), its width at the height of the lower connector (rays from the sides) -> scale; the back of the head
     # there (a ray from behind) -> where the back of the lower connector goes. `target` (a clicked point): the whorl goes
-    # there instead. None without a head.
+    # there instead. None without a visible head or when its width cannot be measured.
     if not headVisible(P, head_shown):
         return None
     S = P.S
@@ -120,15 +121,19 @@ def crownFit(P, target, normal, head_shown=True):
     if top is None:
         return None
     T = CROWN_TMPL; tw = 13.2; depth = 2.6; back0 = V3(0, 149.6, -11.45)   # the reference: width / depth below the top / back point
-    s = 1; cx = top.x; y = top.y
+    # The template is in reference units. Seed the depth probe from this head's width,
+    # otherwise a meter-sized head is probed 2.6 units below its top and never fitted.
+    s = (B.max.x - B.min.x) / tw; cx = top.x; y = top.y
+    if s <= 0:
+        return None
     for _it in range(4):
         y = top.y - depth * s
         l = headHit(P, V3(top.x - big, y, top.z), V3(1, 0, 0)); r = headHit(P, V3(top.x + big, y, top.z), V3(-1, 0, 0))
         if not l or not r:
-            break
+            return None
         w = r['point'].x - l['point'].x
         if not (w > 1e-6):
-            break
+            return None
         s = w / tw; cx = (l['point'].x + r['point'].x) / 2
     bk = headHit(P, V3(cx, y, B.min.z - big), V3(0, 0, 1))
     p0 = V3(*T['part'][0])
@@ -151,14 +156,14 @@ def createCrown(P, sel, target=None, normal=None, sym=True, head_shown=True):
     """port of createCrown (hair-modeler.clean.html:7673): a new crown from the reference, fitted on the head's top
     (Create: `target` None), or with its whorl on the clicked point `target` (the face normal `normal`). `sym`: the
     tool's Symmetric (S.crownSym !== false); `head_shown`: the head object shown in Blender. The crown is the
-    selection. Returns (the crown, the toast). Like every function here it reads the curves' samples as the frame
+    selection. Returns (the crown, the toast), or (None, the error) without creating items if fitting fails.
+    Like every function here it reads the curves' samples as the frame
     left them: the caller rebuilds the dirty curves first (curves.rebuild_dirty)."""
     from . import groups as G
     T = CROWN_TMPL; fit = crownFit(P, target, normal, head_shown)
-    off = target.clone().sub(V3(*T['part'][0])) if not fit and target else V3()
-
-    def place(p):
-        return fit['to'](p) if fit else p.clone().add(off)
+    if fit is None:
+        return None, CROWN_FIT_FAILED
+    place = fit['to']
     src = (next((x for x in G.convTargets(P) if x.conv is not None and not x.guidesGroup and not x.meshesGroup), None)   # (x.conv: an object, {} too, is true in JS)
            or next((x for x in P.groups() if x.conv is not None and not x.guidesGroup and not x.meshesGroup), None))
     g = edit.addItem(P, 'group', None); g.name = f'Crown {P.counters.get("crown", 0) + 1}'

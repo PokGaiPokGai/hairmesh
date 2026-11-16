@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Riel
 """The HairMesh WorkSpaceTool (toolbar entry below HardOps / BoxCutter), the Shift+Alt+H toggle, the sub-tool
 switch, and the contextual menus every action is reachable from:
-  - the pie (Shift+RMB), a port of the original's openMainPie (7891): anchors selected -> anchor actions, curves ->
+  - the pie (Shift+RMB), a port of the original's openMainPie (11692): anchors selected -> anchor actions, curves ->
     curve actions, else the tools and the project;
   - the HairMesh Menu (D, as HardOps and BoxCutter open their main menu on D; the popover button of the tool header
     and of the N panel): a pop-up panel in the style of BoxCutter's Box Helper (HAIRMESH_PT_popup, opened with
@@ -15,8 +15,8 @@ switch, and the contextual menus every action is reachable from:
 Rule of the project (14/10/2026): nothing important lives only in the N panel; menus and pies come first, the N
 panel is a complement. The pop-up and the Q pie are additions of this port (docs/features-adicionadas.md).
 
-The menus are built from pure descriptions (pie_items, popup_tabs / popup_sections, subtool_pie_items; menu_items is
-derived from the sections; the ACT table gives every action its one name, U6) that the draw functions interpret, so
+The menus are built from pure descriptions (pie_items, popup_tabs / popup_sections, subtool_pie_items; menu_items, the
+actions of Object > HairMesh; the ACT table gives every action its one name, U6) that the draw functions interpret, so
 the tests check the content without a window. The tool's own
 keys live in its keymap and only work while it is active.
 
@@ -32,7 +32,8 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty
 
 from ..core import convert as CV, effects as E, groups as G
-from . import fit, icons, keymaps, ops_groups, ops_walls, ops_weld, owner, prefs, props, select, session
+from ..core.js import truthy
+from . import coords, fit, icons, keymaps, ops_groups, ops_walls, ops_weld, owner, prefs, props, select, session
 from .props import SUBTOOLS
 
 TOOL_ID = keymaps.TOOL_ID
@@ -81,7 +82,10 @@ def activate(context, report=None):
         return False
     if is_active(context):
         return True
-    return bool(_in_view3d(context, _activate_here))
+    on = bool(_in_view3d(context, _activate_here))
+    if on:
+        drop_own_selection(context)                                 # (Issue #7: here, inside the operator that turned it on)
+    return on
 
 
 def _activate_here(context):
@@ -114,6 +118,111 @@ def deactivate(context):
     return bool(_in_view3d(context, lambda c: bpy.ops.wm.tool_set_by_id(name=name) == {'FINISHED'}))
 
 
+# Issue #7 (lot 1.2a, the owner's decision): the tool coming on takes the HairMesh's own objects (meshes, live walls,
+# curves) out of Blender's selection; the head, the root and the objects that are not the HairMesh's stay as they were,
+# and so does the active object. Two outlines showed on a baked mesh selected while the tool was off: Blender's and
+# the HairMesh's. activate() drops them inside its operator; the toolbar's button, a workspace, a file or a Ctrl+Z that
+# brings the tool back run no code of ours: the viewport's draw sees the tool come on (watch) and a timer runs the
+# operator (a draw never writes data). No undo step of its own: the selection goes with the next step.
+OWN_KINDS = ('mesh', 'live', 'curve')
+_seen_on = {}                                                       # workspace pointer -> the tool was on at its last draw
+_drop_queued = []                                                   # the window whose timer is pending (one at a time)
+
+
+def own_selected(view_layer):
+    """the HairMesh's objects (OWN_KINDS) in Blender's selection of this view layer"""
+    out = []
+    for ob in view_layer.objects:
+        if ob.get('hairmesh_type') in OWN_KINDS:
+            try:
+                if ob.select_get(view_layer=view_layer):
+                    out.append(ob)
+            except RuntimeError:
+                pass
+    return out
+
+
+def drop_own_selection(context):
+    """the HairMesh's objects out of Blender's selection (Issue #7); the number dropped. Only inside an operator"""
+    vl = context.view_layer
+    if vl is None:
+        return 0
+    obs = own_selected(vl)
+    for ob in obs:
+        ob.select_set(False, view_layer=vl)
+    return len(obs)
+
+
+def watch(ctx):
+    """the viewport's draw: the tool came on in this workspace since its last draw (or a Ctrl+Z / a file made it look
+    again, forget_seen): a timer drops the HairMesh's objects from Blender's selection. One lookup a draw. True when
+    it queued the timer"""
+    ws = getattr(ctx, 'workspace', None)
+    if ws is None:
+        return False
+    key = ws.as_pointer()
+    on = ctx.mode == 'OBJECT' and is_active(ctx)
+    if _seen_on.get(key) == on:
+        return False
+    _seen_on[key] = on
+    if not on:
+        return False
+    win = getattr(ctx, 'window', None)
+    if not bpy.app.timers.is_registered(_drop_later):            # (persistent, as deferred.py's: a file loaded before it ran keeps it)
+        bpy.app.timers.register(_drop_later, first_interval=0.0, persistent=True)
+    _drop_queued[:] = [win.as_pointer() if win is not None else None]
+    return True
+
+
+def forget_seen(*_args):
+    """Ctrl+Z, Ctrl+Shift+Z, a file: what the draw saw is forgotten, so the next draw with the tool on drops the
+    selection the undo step brought back (handlers write no data: the timer does, through the operator)"""
+    _seen_on.clear()
+    _drop_queued.clear()                                            # (the window of another file: the timer takes the current one)
+
+
+def _drop_later():
+    want = _drop_queued[0] if _drop_queued else None
+    _drop_queued.clear()
+    try:
+        wm = bpy.context.window_manager
+        win = next((w for w in wm.windows if w.as_pointer() == want), None) if want is not None else None
+        if win is None:
+            win = bpy.context.window or (wm.windows[0] if wm.windows else None)
+        if win is None:
+            _drop_here()
+            return None
+        with bpy.context.temp_override(window=win):
+            _drop_here()
+    except Exception:                                               # (a timer must never raise)
+        from . import errorlog
+        errorlog.record('timer: the HairMesh objects out of the selection')
+        import traceback
+        traceback.print_exc()
+    return None
+
+
+def _drop_here():
+    ctx = bpy.context
+    if ctx.mode != 'OBJECT' or not owner.visible(ctx) or not is_active(ctx) or ctx.view_layer is None or not own_selected(ctx.view_layer):
+        return
+    bpy.ops.hairmesh.drop_own_selection()
+
+
+class HAIRMESH_OT_drop_own_selection(bpy.types.Operator):
+    """Take the HairMesh's meshes, live walls and curves out of Blender's selection"""
+    bl_idname = 'hairmesh.drop_own_selection'
+    bl_label = 'HairMesh Objects Out of the Selection'
+    bl_options = {'INTERNAL'}                                       # (no UNDO: turning a tool on is no step in Blender either)
+
+    @classmethod
+    def poll(cls, context):
+        return owner.visible(context)
+
+    def execute(self, context):
+        return {'FINISHED'} if drop_own_selection(context) else {'CANCELLED'}
+
+
 class HAIRMESH_WT_tool(bpy.types.WorkSpaceTool):
     bl_space_type = 'VIEW_3D'
     bl_context_mode = 'OBJECT'
@@ -143,10 +252,11 @@ class HAIRMESH_WT_tool(bpy.types.WorkSpaceTool):
             row = layout.row(align=True)
             for it in gizmo_items(hm, blocked_reason(context) is None):
                 draw_item(row, hm, it)
-        if hm.subtool == 'SCISSORS':                                # 3.8a: the Scissors' two modes (8974)
+        if hm.subtool == 'SCISSORS':                                # 3.8a: the Scissors' modes (11383-11395; Split Ends since 1.0.2)
+            from .ops_scissors import mode_items
             row = layout.row(align=True)
-            for k, label, icon in (('CURVE', 'Curve', 'CURVE_DATA'), ('SURFACE', 'Wall', 'SURFACE_NSURFACE')):
-                row.operator('hairmesh.set_cut_mode', text=label, icon=icon, depress=hm.cut_mode == k).mode = k
+            for it in mode_items(hm):
+                draw_item(row, hm, it)
         root = session.find_root(context)
         layout.separator(factor=0.5)
         if root is None:
@@ -200,6 +310,8 @@ def _brush_follows(context, was):
     if context.scene.hairmesh.subtool != was:
         bpy.ops.ed.undo_push(message='HairMesh Sub-tool')          # (the sub-tool is on the Scene: without its step a Ctrl+Z of the first stroke would leave it too)
     brush.follow_subtool(context)
+    from . import ops_split
+    ops_split.follow(context)                                       # (Scissors > Split Ends: its session on with the sub-tool, off with any other)
 
 
 class HAIRMESH_OT_set_subtool(bpy.types.Operator):
@@ -302,7 +414,7 @@ class HAIRMESH_OT_open_modifiers(bpy.types.Operator):
         return {'FINISHED'}
 
 
-# ---------------- the contextual menus (openMainPie, 7891) ----------------
+# ---------------- the contextual menus (openMainPie, 11692) ----------------
 # An item is a tuple: ('op', idname, text, icon, {props}[, {'active': False, 'emboss': False, 'list_text': text in the list menu}]) | ('indent', n) (n levels of
 # a tree: blank icons) | ('prop', attr, text[, {'active': False} | {'enabled': False}]) (a property of
 # Scene.hairmesh, or of WindowManager.hairmesh_conv for the conversion sliders: props.data_of; dimmed when not active;
@@ -310,21 +422,22 @@ class HAIRMESH_OT_open_modifiers(bpy.types.Operator):
 # ('toggle', attr, text, icon[, {'active': False}]) (a bool of Scene.hairmesh as a toggle button; a checkbox in a list menu) |
 # ('subtool', key, text, icon) (the sub-tool button, pressed while it is the active one) | ('menu', idname, text, icon) |
 # ('label', text, icon[, {'split': f}]) (a label taking the share f of its row) | ('sep',) | ('box', [items]) (a column box in a pie slot, several rows) | ('empty',) (a pie slot left
-# free) | ('row', [items]) (items side by side inside a pie's box) | ('block', key, title, icon, rows, open by default[, why]) (a
+# free) | ('row', [items]) (items side by side inside a pie's box) | ('block', key, title, icon, rows, open by default[, why[, check]]) (a
 # titled block of rows of a sheet, collapsible — the header toggles it, the state is remembered in the preferences:
 # block_open —, a box in the pop-up and the N panel, a titled run of items in the list menu; `why`: the reason its dimmed
-# controls say, in the tooltip of the "i" at the end of its header, G2: a property has no dynamic tooltip). A 'prop'
+# controls say, in the tooltip of the "i" at the end of its header, G2: a property has no dynamic tooltip; `check`: the
+# switch of the block, a 'toggle' description drawn as a checkbox in the header between the arrow and the title, as the
+# header of a Blender panel — an item of the block wherever its items are walked) | ('gap',) (a row of its own: the
+# space between two families of controls of a sheet; no row in the count, nothing in a list menu). A 'prop'
 # with {'expand': True} is an enum as buttons side by side (G6). pie_items gives exactly 8, in Blender's pie order: W, E,
 # S, N, NW, NE, SW, SE.
 #
 # U6 of docs/fase-3-ux-revisao.md (15/10/2026): ONE name per action — the long text in the pie and in the list menu
 # (Object > HairMesh), the short one inside a row of 2+ buttons of the pop-up and of the N panel; an icon-only
 # button carries its long text in the list (long_name). The wall-making items keep the original's own labels
-# (surfaceMenuItems 6157) in the long form.
+# (surfaceMenuItems 9367) in the long form.
 
-FREE_COL = 6.0                                                      # the group sheet's Free Curves column, beside the Curves buttons
 LIVE_ICON = 'SHADING_SOLID'                                         # Live Preview (G8: MOD_LATTICE is the wall's)
-MERGE_ICON = 'SHARPCURVE'                                           # Merge Shared Trunks (G8: AUTOMERGE_ON is Merge Coincident Anchors')
 LOGO = icons.PREFIX + 'hairmesh'                                    # the hair-in-a-ring image icon (icons.py); draw_item resolves it to icon_value
 MENU_OP = ('op', 'wm.call_panel', 'HairMesh Menu', LOGO, dict(POPUP_PROPS))   # the pop-up, from a pie slot
 MODIFIERS_OP = ('op', 'hairmesh.open_modifiers', 'Modifiers', 'MODIFIER', {})   # the pop-up on its Modifiers tab (key 6, the Q pie)
@@ -349,6 +462,7 @@ ACT = {
     'delete_group': ('hairmesh.delete_group', 'Delete Group', 'Delete', 'X', {}),
     'match': ('hairmesh.match_project_step', 'Match Project Step', 'Match', 'LINKED', {}),
     'detach': ('hairmesh.detach_group', 'Detach from Neighboring Groups', 'Detach', 'UNLINKED', {}),
+    'recalc_locks': ('hairmesh.recalc_glued_locks', 'Recalculate Glued Locks', 'Recalculate Glued Locks', 'FILE_REFRESH', {}),
     'set_head': ('hairmesh.set_head', 'Set Head', 'Set Head', 'MESH_MONKEY', {}),
     'convert': ('hairmesh.convert', 'Convert', 'Convert', 'PLAY', {}),
     # 3.7: the original's Confirm / Cancel (10038) and ours, the Live / Baked view
@@ -363,6 +477,8 @@ ACT = {
     'new_project': ('hairmesh.new_project', 'New Project...', 'New...', 'ADD', {}),
     'rebuild': ('hairmesh.live_rebuild', 'Rebuild Live Preview', '', 'FILE_REFRESH', {}),
     'step_from_object': ('hairmesh.step_from_object', 'Loop Step from Object Height', '', 'EMPTY_SINGLE_ARROW', {}),
+    'merge_dist_auto': ('hairmesh.merge_dist_auto', 'Merge Distance Auto', 'Auto', 'NONE', {}),
+    'merge_dist_pick': ('hairmesh.merge_dist_pick', 'Merge Distance Pick', 'Pick', 'EYEDROPPER', {}),   # 1.1b: the original's ◎ Pick (11580)
     # the Conversion list (ours, 1c of 21/10/2026): every group ticked / none / this one alone (text only: 1b of the
     # manual test of 21/10/2026, the checkbox icons read as the state of something)
     # U7 C (docs/fase-3-ux-revisao.md): Check All became two — the top groups alone (a mesh per tree, the sub-groups
@@ -378,6 +494,9 @@ ACT = {
     'gizmo_scale': ('hairmesh.gizmo_scale', 'Scale Gizmo', 'Scale', 'MOD_LENGTH', {}),
     'gizmo_space': ('hairmesh.gizmo_space', 'Gizmo Axes: World / Local', 'Axes', 'ORIENTATION_GLOBAL', {}),
     'duplicate': ('hairmesh.duplicate', 'Duplicate', 'Duplicate', 'DUPLICATE', {}),
+    # lot 1.2b (ours): E, the curve extruded from its end anchor (in the anchor's Weld / Split / Curves: the menu and the block)
+    'extrude': ('hairmesh.extrude_anchor', 'Extrude Curve', 'Extrude Curve', 'PARTICLE_TIP', {}),
+    'snap_mirror': ('hairmesh.snap_mirror_plane', 'Snap to Mirror Plane', 'Snap to Plane', 'SNAP_MIDPOINT', {}),   # (ours, lot 1.2e)
     # 4.0 (D4.3): the original's F and P / Shift+P (8007, 8014-8015), contextual keys of the tool
     'frame': ('hairmesh.frame_selection', 'Frame Selection (F)', 'Frame (F)', 'ZOOM_SELECTED', {}),
     'parent_last': ('hairmesh.parent_to_last', 'Parent to Last Selected Group (P)', 'Parent (P)', 'CON_CHILDOF', {}),
@@ -411,10 +530,10 @@ def long_name(item):
 TABS = (('SELECTION', 'Selection', 'The properties and actions of the selected anchors, curve, wall or group', 'HM:selection', 0),
         ('MODIFIERS', 'Modifiers', 'The modifiers: Profile, Extra and Topology, with their brushes', 'MODIFIER', 4),   # (a tab, not a sub-tool: the owner's decision; the number is new, the others stay)
         ('CONVERSION', 'Conversion', 'The groups ticked for conversion, the loop step, the sliders, Convert', 'MOD_REMESH', 1),
-        ('OPTIONS', 'Viewport', 'What the viewport shows and how it reacts: the live preview, Drag on Head, the x-ray, the guides', 'VIEW3D', 3),
+        ('OPTIONS', 'Viewport', 'What the viewport shows and how it reacts: the live preview, Drag on Head, the X-Ray, the guides', 'VIEW3D', 3),
         ('PROJECT', 'Project', 'The project of the scene: head, save / save as, import, new, migrate hair', 'FILE', 2))   # Project last (1a of the manual test of the lot ux5; the numbers kept: the saved menu_tab stays valid)
 TAB_SPLIT = TAB_UNITS / POPUP_UNITS_X                               # the icon column (the Box Helper: 0.09 of 20 units)
-MAX_ROWS = 18                                                       # the budget of a sheet with the blocks as they open by default (visible_rows; tests/test_blender_sheets): never the whole screen
+MAX_ROWS = 20                                                       # (18 until lot 1.2c, item 9.4.4: the owner's call) the budget of a sheet with the blocks as they open by default (visible_rows; tests/test_blender_sheets): never the whole screen
 
 
 _blocks_fallback = {}                                              # the blocks' state when the add-on has no preferences (registered by hand: the tests)
@@ -448,6 +567,20 @@ def set_block_open(context, key, on):
     p.sheet_blocks = json.dumps(d)
 
 
+# the block "Selection" under the page of a sub-tool (selection_rows): closed by default, remembered as the user leaves it
+SUBTOOL_SELECTION = {'DRAW': 'draw_selection', 'SCISSORS': 'scissors_selection', 'BRUSH': 'brush_selection',
+                     'EDGES': 'edges_selection', 'CROWN': 'crown_selection', 'GUIDES': 'guides_selection'}
+
+
+def show_selection(context):
+    """the owner's call (lot 1.2c): an action that makes a curve and selects it opens the Selection block under the
+    sub-tool's page, so D > Selection shows the new curve's sheet (a flat lock's Flat Lock among it) as the view shows it
+    selected; any other time the block stays as the user left it. Select has no such block: nothing written."""
+    key = SUBTOOL_SELECTION.get(context.scene.hairmesh.subtool)
+    if key is not None and not block_open(context, key, False):
+        set_block_open(context, key, True)
+
+
 class HAIRMESH_OT_toggle_block(bpy.types.Operator):
     """Open or close this block of the sheet (remembered between openings)"""
     bl_idname = 'hairmesh.toggle_block'
@@ -475,11 +608,15 @@ def flat_items(rows):
     for row in rows:
         for it in row:
             if it[0] == 'block':
+                if block_check(it):
+                    out.append(block_check(it))                     # (the checkbox of its header: the first item of the block)
                 out.extend(flat_items(it[4]))
             elif it[0] == 'cols':
                 out.extend(flat_items([c[1] for c in it[1]]))
             elif it[0] == 'list' and len(it) > 4:
                 out.extend(flat_items(it[4]))                       # (the lines of the list of the Extras)
+            elif it[0] == 'gap' or is_slot(it):
+                continue                                            # (space alone: no item; the empty place of an "i")
             else:
                 out.append(it)
     return out
@@ -494,7 +631,7 @@ def whys(rows):
                 out += ([it[6]] if len(it) > 6 and it[6] else []) + whys(it[4])
             elif it[0] == 'cols':
                 out += whys([c[1] for c in it[1]])
-            elif it[0] == 'op' and it[1] == 'hairmesh.why':
+            elif it[0] == 'op' and it[1] == 'hairmesh.why' and it[4]['why']:
                 out.append(it[4]['why'])
     return out
 
@@ -515,11 +652,11 @@ def visible_rows(context, rows, width=ROOM):
     row alone, a paragraph its wrapped lines, a row too narrow for its items one row per item (draw_rows)"""
     n = 0
     for row in rows:
-        if not row:
+        if not row or row[0][0] == 'gap':                           # (a gap: space between two rows, no row)
             continue
         head = row[0]
         if head[0] == 'block':
-            n += 1
+            n += 1                                                  # (its header: the arrow, the checkbox when it has one, the title)
             if block_open(context, head[1], head[5]):
                 n += visible_rows(context, head[4], width - BOX_PAD)
         elif head[0] == 'text':
@@ -535,23 +672,49 @@ def visible_rows(context, rows, width=ROOM):
     return n
 
 
+FIT_SLACK = 1e-6                                                    # a width reaches an item through float arithmetic (a row's or a column's share, w * e / tot): it may land an ulp under the measure it was made to
+
+
+def label_wraps(item, width):
+    """whether a 'label' item is drawn wrapped at `width` units: only when its text needs more, with the slack of every
+    fit decision here (row_fits, cols_fit, clipped) — a label in a column made to its measure never wraps (lot 1.1e:
+    at the scale 1.25 the column of "Axis:" reached it at 1.7399999999999998 for a measure of 1.74)"""
+    return bool(item[1]) and fit.label_need(item[1], item[2] not in (None, 'NONE')) > width + FIT_SLACK
+
+
 def alone_height(context, it, width, hm=None):
     """the rows an item takes on a row of its own: a label too wide wraps, a control too wide says its name above"""
-    if it[0] == 'label' and it[1] and fit.label_need(it[1], it[2] not in (None, 'NONE')) > width:
+    if it[0] == 'label' and label_wraps(it, width):
         return len(text_lines(text(it[1], it[2]), width))
     if too_wide_alone(context, it, width, hm):
         return 1 + len(text_lines(text(item_text(it), 'NONE'), width))
     return 1
 
 
+def is_apart(column):
+    return len(column) > 2 and bool(column[2].get('apart'))
+
+
+def cols_widths(columns, width):
+    """the units each column of a 'cols' row really gets at `width`, as fit.split_exact lays them: a fixed column its
+    own, the free one what the others and the splits' spaces leave (fit.SPLIT_SPACE between two columns, a pixel of
+    slack for each fixed one), an APART mark nothing. None when the row does not fit: the free column under half a
+    unit, or no free column and more asked for than there is"""
+    live = [c for c in columns if not is_apart(c)]
+    fixed = sum(c[0] + fit.SPLIT_SLACK for c in live if c[0])
+    free = width - fixed - max(0, len(live) - 1) * fit.SPLIT_SPACE
+    if free < (0.5 if any(not c[0] for c in live) else -FIT_SLACK):
+        return None
+    return [0.0 if is_apart(c) else c[0] if c[0] else free for c in columns]
+
+
 def cols_fit(context, columns, width, hm=None):
-    """whether a 'cols' row shows every control whole at `width`: the fixed columns leave the free one its room, and
-    each control gets its share of its column (labels wrap in their column)"""
-    fixed = sum(c[0] for c in columns if c[0])
-    if width - fixed < 0.5:
+    """whether a 'cols' row shows every control whole at `width`: the fixed columns and the splits' spaces leave the
+    free one its room, and each control gets its share of its column (labels wrap in their column)"""
+    widths = cols_widths(columns, width)
+    if widths is None:
         return False
-    for c in columns:
-        w = c[0] if c[0] else width - fixed
+    for c, w in zip(columns, widths):
         ests = [item_est(context, x, hm) for x in c[1]]
         tot = sum(ests) or 1.0
         for x, e in zip(c[1], ests):
@@ -565,21 +728,30 @@ def cols_items(columns):
     return [[x] for c in columns for x in c[1] if x[0] not in ('indent', 'sep', 'empty') and not (x[0] == 'label' and not x[1])]
 
 
+def stacked_action(context, row, width, hm=None):
+    """a row of cols_items as draw_rows draws it in a narrow panel: an action with a text keeps the width of that text
+    there too (G12: one row each, none stretched over the panel); anything else as it is"""
+    it = row[0]
+    if it[0] in ('op', 'toggle', 'menu') and it[2]:
+        fitted_ = cols((item_need(context, it, hm), [it]), (None, []))
+        if cols_fit(context, fitted_[1], width, hm):                # (else the row is its own: wrapped again it would never fit)
+            return [fitted_]
+    return row
+
+
 def cols_height(context, columns, width, hm=None):
     """the rows a 'cols' row takes: one, plus the extra lines of a label wrapped in its column; stacked when it does
     not fit"""
     if not cols_fit(context, columns, width, hm):
         return sum(alone_height(context, r[0], width, hm) for r in cols_items(columns))
-    fixed = sum(c[0] for c in columns if c[0])
     n = 1
-    for c in columns:
-        w = c[0] if c[0] else width - fixed
+    for c, w in zip(columns, cols_widths(columns, width)):
         ests = [item_est(context, x, hm) for x in c[1]]
         tot = sum(ests) or 1.0
         for x, e in zip(c[1], ests):
             if x[0] in ('label', 'text') and x[1]:
                 ww = w * e / tot
-                if x[0] == 'text' or fit.label_need(x[1], x[2] not in (None, 'NONE')) > ww:
+                if x[0] == 'text' or label_wraps(x, ww):
                     n = max(n, len(text_lines(x if x[0] == 'text' else text(x[1], x[2]), ww)))
     return n
 
@@ -597,19 +769,167 @@ def stacked(context, rows, width=ROOM, hm=None):
         elif head[0] == 'cols':
             if not cols_fit(context, head[1], width, hm):
                 out.append(row)
-        elif head[0] not in ('text', 'list') and not row_fits(context, row, width, hm):
+        elif head[0] not in ('text', 'list', 'gap') and not row_fits(context, row, width, hm):
             out.append(row)
     return out
 
 
-def block(key, title, icon, rows, open_default=True, why=None):
-    """a block row; `why`: the reason of its dimmed controls (the "i" of its header), or None"""
+def block(key, title, icon, rows, open_default=True, why=None, check=None):
+    """a block row; `why`: the reason of its dimmed controls (the "i" of its header), or None; `check`: the switch of
+    the block, a 'toggle' description ('toggle', attr, '', 'NONE'[, opts]) drawn as a checkbox in its header, or None"""
+    if check:
+        return [('block', key, title, icon, rows, open_default, why or None, check)]
     return [('block', key, title, icon, rows, open_default, *([why] if why else []))]
+
+
+def block_check(item):
+    """the 'toggle' description of the checkbox in a block's header, or None"""
+    return item[7] if len(item) > 7 and item[7] else None
+
+
+GAP = ('gap',)                                                      # the space between two families of controls, a row of its own
+GAP_FACTOR = 0.5                                                    # ... as a separator's factor
+
+
+# ---- the form of a sheet (G12 to G14): a control's name outside it, in one column of names for the whole sheet;
+# actions at the width of their texts, apart unless they are a family ----
+
+BTN_GAP = fit.SPLIT_SPACE                                           # the space between two actions of a row that are not a family, in units: a split's own
+APART = (BTN_GAP, [], {'apart': True})                             # between two columns of a 'cols' row: they are no family, not joined (no column of its own: the split's space)
+ICON_BTN = 1.2                                                      # an icon-only button of such a row
+
+
+def _name_col(label, lw=None):
+    w = lw if lw is not None else fit.label_need(f'{label}:', False)
+    return (w, [('label', f'{label}:', 'NONE')], {'field': w})
+
+
+def field(label, item, *more, lw=None):
+    """a number field or a slider with its name outside it (G13): "Name:" in the sheet's column of names, the control
+    over the rest of the row; `more`: columns after the control ((units, [items]): an "i", a checkbox, a button). The
+    column is as wide as this name (or `lw`) until align_fields gives every field of the sheet the same one"""
+    return cols(_name_col(label, lw), (None, [item]), *more)
+
+
+def fitted(context, label, item, *more, hm=None, lw=None, width=None):
+    """a control that keeps the width of its texts, its name in the column of names: an enum as buttons side by side
+    (G6), a button (a brush), never stretched over the row (G12); `more`: columns joined after it (the brush's Clear);
+    `width`: wider than its texts, to line up with the row under or above it (two enums whose buttons share a width)"""
+    return cols(_name_col(label, lw), (item_need(context, item, hm) if width is None else width, [item]), *more, (None, []))
+
+
+UNDER = 0.01                                                        # the empty column of names of buttons(under=True) before align_fields widens it (0 would be a free column)
+
+
+def buttons(context, *items, hm=None, under=False):
+    """actions at the width of their texts, packed on the left (G12: none stretched; the whole row is for the main
+    action of the whole panel alone, Convert). Two actions stay apart (G14); a family (a brush and its Clear, Confirm
+    and Cancel) is given as one list and stays joined. `under`: the actions belong to the field above them (Apply
+    Symmetry under X Y Z): the row starts with the sheet's column of names, empty, so they start where the controls do"""
+    columns = []
+    for it in items:
+        if columns:
+            columns.append(APART)
+        columns += [(item_need(context, x, hm) or ICON_BTN, [x]) for x in (it if isinstance(it, list) else [it])]
+    lead = [(UNDER, [], {'field': 0.0})] if under else []
+    return cols(*lead, *columns, (None, []))
+
+
+def button_rows(context, items, room=ROOM, hm=None):
+    """actions at the width of their texts, apart (G12, G14), as many to a row as `room` holds: each row a `buttons`
+    row (the Weld / Split / Curves of an anchor, the wall-making items of two curves, the project's files)"""
+    rows, cur = [], []
+    for it in items:
+        if cur and not cols_fit(context, buttons(context, *cur, it, hm=hm)[1], room, hm):
+            rows.append([buttons(context, *cur, hm=hm)])
+            cur = []
+        cur.append(it)
+    if cur:
+        rows.append([buttons(context, *cur, hm=hm)])
+    return rows
+
+
+def label_buttons(context, label, *items, room=ROOM, hm=None):
+    """a label (the group an item lives in), then actions at the width of their texts, apart (G12, G14); the label as a
+    paragraph above them where the row would cut it (a long name)"""
+    acts = buttons(context, *items, hm=hm)
+    row = cols((fit.label_need(label[1], label[2] not in (None, 'NONE')), [label]), APART, *acts[1])
+    if cols_fit(context, row[1], room, hm):
+        return [[row]]
+    return [[text(label[1], label[2])], [acts]]
+
+
+def with_why(row, why):
+    """a 'cols' row with the "i" of its reason at its end, in a column of one unit kept when there is none (lot 1.2a:
+    the same row in both states)"""
+    return ('cols', [*row[1], (1.0, [why_or_slot(why)])])
+
+
+def _is_field(item):
+    return item[0] == 'cols' and bool(item[1]) and len(item[1][0]) > 2 and 'field' in item[1][0][2]
+
+
+def _field_needs(rows):
+    for row in rows:
+        for it in row:
+            if it[0] == 'block':
+                yield from _field_needs(it[4])
+            elif _is_field(it):
+                yield it[1][0][2]['field']
+
+
+def align_fields(rows, _lw=None, _depth=0):
+    """the rows with one column of names for every field of the sheet (field, choice), in its blocks too, open or
+    closed: the widest name's, so the controls of every block start at the same place and opening a block moves
+    nothing. A block's box starts its rows half a BOX_PAD further in: a field outside a block gets that much more.
+    Each field keeps its own measure, so aligning rows that were aligned already changes nothing"""
+    if _lw is None:
+        _lw = max(_field_needs(rows), default=None)
+        if _lw is None:
+            return rows
+    out = []
+    for row in rows:
+        new = []
+        for it in row:
+            if it[0] == 'block':
+                it = (*it[:4], align_fields(it[4], _lw, _depth + 1), *it[5:])
+            elif _is_field(it):
+                first = it[1][0]
+                it = ('cols', [(_lw + (0.0 if _depth else BOX_PAD / 2), *first[1:]), *it[1][1:]])
+            new.append(it)
+        out.append(new)
+    return out
+
+
+def named_on(name, host):
+    """an item's name and what it sits on, said once: "<name> (on <host>)", or the name alone when it carries the host
+    already — a modifier is born "Modifier 1 (<curve>)" and an Extra "Curls 1 (<curve>)" on that modifier: the title
+    said "Modifier 1 (Curve 1) (on Curve 1)". A renamed item says its host again"""
+    tail = host[host.rfind('('):] if host.endswith(')') and '(' in host else f'({host})'
+    return name if name.endswith(tail) else f'{name} (on {host})'
 
 
 def why_item(why):
     """the "i" of a row: its tooltip is the reason (a property has no dynamic tooltip, G2); a click says it again"""
     return ('op', 'hairmesh.why', '', 'INFO', {'why': why}, {'emboss': False, 'list_text': 'Why'})
+
+
+# lot 1.2a, item 3 (the owner saw X Y Z and Apply Symmetry change width as the Symmetry box was ticked): a row whose
+# "i" comes and goes keeps its place — the same button, empty and disabled (a button in an aligned row is joined to its
+# neighbours, an empty label is not: the captures showed X Y Z ~4 px wider and the row taller with the "i")
+WHY_SLOT = ('op', 'hairmesh.why', '', 'BLANK1', {'why': ''}, {'emboss': False, 'enabled': False, 'slot': True})
+
+
+def why_or_slot(why):
+    """the "i" of a row that has a reason now, else its empty place (WHY_SLOT): the same widget either way"""
+    if not why:
+        return WHY_SLOT
+    it = why_item(why)
+    return (*it[:5], {**it[5], 'enabled': True})
+
+
+def is_slot(item):
+    return item[0] == 'op' and len(item) > 5 and bool(item[5].get('slot'))
 
 
 def undo_op(redo):
@@ -696,6 +1016,8 @@ def _modifier_reset_rows(context, rows):
     def with_reset(item):
         if item[0] == 'block':
             return (*item[:4], _modifier_reset_rows(context, item[4]), *item[5:])
+        if item[0] == 'cols':
+            return ('cols', [(c[0], [with_reset(child) for child in c[1]], *c[2:]) for c in item[1]])
         if item[0] == 'prop' and _modifier_setting(context, item[1]) is not None:
             opts = item[3] if len(item) > 3 else {}
             return (*item[:3], {**opts, 'modifier_reset': True})
@@ -756,6 +1078,8 @@ def is_slider(rna):
 # ---- what an item needs to show its text whole (part 2b of the lot ux7: no text is ever cut with "…") ----
 
 def _prop_rna(context, attr, hm=None):
+    if not hasattr(context, 'window_manager'):                      # (a context without one, as a draw handler's stand-in: the window manager is bpy's)
+        context = bpy.context
     data = props.data_of(context, attr, hm)
     return data, data.bl_rna.properties.get(attr)
 
@@ -766,6 +1090,9 @@ def _prop_value_text(data, rna, attr):
         v = getattr(data, attr)
     except Exception:
         return ''
+    if rna.type == 'FLOAT' and rna.unit == 'LENGTH':                # (a measure's display twin: as Blender writes it in the scene's unit)
+        us = bpy.context.scene.unit_settings
+        return coords.length_text(v, us.system, us.length_unit, us.scale_length, us.use_separate, rna.precision)
     if rna.type == 'FLOAT':
         return f'{v:.{rna.precision}f}'
     if rna.type == 'INT':
@@ -810,8 +1137,9 @@ def expanded(item):
 
 def enum(attr, label='', ok=True):
     """an enum of 2 or 3 short options as buttons side by side (G6), its name before them; dimmed when it changes
-    nothing now"""
-    return ('prop', attr, label, {'expand': True, **({} if ok else {'active': False})})
+    nothing now. It always carries `active` (lot 1.2a, item 3): drawn in a row of its own in both states, so dimming
+    it never changes the layout around it"""
+    return ('prop', attr, label, {'expand': True, 'active': bool(ok)})
 
 
 def item_need(context, item, hm=None):
@@ -819,7 +1147,7 @@ def item_need(context, item, hm=None):
     k = item[0]
     if k == 'indent':
         return float(item[1])
-    if k in ('sep', 'empty'):
+    if k in ('sep', 'empty', 'gap'):
         return 0.0
     if k == 'label':
         return fit.label_need(item[1], item[2] not in (None, 'NONE')) if item[1] else 0.0
@@ -935,7 +1263,6 @@ def _anchor_actions(hm, P, anchors):
         'recalc_s': dim_op(without_text(act('recalc_anchors')), recalc_ok),
         # 3.4: the rest of the original's anchor pie, as a submenu (the SW slot) and as rows of the pop-up
         'more': ('menu', ops_weld.HAIRMESH_MT_anchor_more.bl_idname, 'Weld / Split / Curves', 'DECORATE_KEYFRAME'),
-        'more_rows': _rows(ops_weld.anchor_more_items_short(P, anchors), 2),
     }
 
 
@@ -983,15 +1310,14 @@ def gizmo_block(key, context, hm, ok, why=None):
     say = ('The gizmo and G / R / S work with the HairMesh tool active (Shift+Alt+H), in Select.' if not is_active(context) else
            why or 'The gizmo and G / R / S act on the selection: anchors, curves, walls or a group.' if not ok else
            'Axes and locks: turn on a gizmo (Move, Rotate or Scale).' if hm.gizmo_mode == 'NONE' else None)
-    return block(key, 'Transform', 'EMPTY_ARROWS', gizmo_rows(context, hm, ok), False, say)
-
-
-def _rows(items, per_row):
-    return [items[i:i + per_row] for i in range(0, len(items), per_row)]
+    icons_, locks = gizmo_rows(context, hm, ok)
+    modes = [it for it in icons_[:3]]
+    rows = [[buttons(context, modes, *(it for it in icons_[3:] if it[0] != 'sep'))], [buttons(context, locks)]]   # (G12, G14: the modes a family, the axes and Duplicate apart; the locks X Y Z a family, at the width of their texts)
+    return block(key, 'Transform', 'EMPTY_ARROWS', rows, False, say)
 
 
 def curve_hint(P, cs, round_ok, even_ok):
-    """why the shape sliders of these curves are dimmed (roundAt 843, curveHandles 883 / 929, evenAnchors 974)"""
+    """why the shape sliders of these curves are dimmed (roundAt 962, curveHandles 1001 / 929, evenAnchors 1093)"""
     if not round_ok:
         c = cs[len(cs) - 1]
         if c.ring or c.closed:
@@ -1032,8 +1358,8 @@ def _curve_actions(hm, P, cs):
         'merge': act('merge') if n >= 2 else None,
         'optimize_s': act('optimize', short=True),
         'merge_s': act('merge', short=True) if n >= 2 else None,
-        # 3.5: the wall items of the original's curve pie (surfaceMenuItems, 6157) and the walls these curves drive
-        'walls_rows': _rows(ops_walls.curve_wall_items(P, cs, short=True), 2),
+        # 3.5: the wall items of the original's curve pie (surfaceMenuItems, 9367) and the walls these curves drive
+        'walls': ops_walls.curve_wall_items(P, cs, short=True),
         'drives': ops_walls.drives_text(P, cs),                     # (lot 4.3, item 1: named, no Select buttons)
         # 3.6: the outliner's drag into another group, as a submenu
         'move': MOVE_MENU,
@@ -1063,7 +1389,7 @@ def subtool_name_units(sc=None):
 
 def _selection(context):
     """(root, P, selected anchors, selected curves, the last selected wall or None, the selected group or None): the
-    anchors come first, as in the original's renderProps (8627); a wall or a group shows when it is the LAST
+    anchors come first, as in the original's renderProps (12548); a wall or a group shows when it is the LAST
     selected item (3.5, U1)."""
     root, P, sel = select.current(context)
     anchors = select.anchors_of(P, sel) if P is not None else []
@@ -1071,6 +1397,14 @@ def _selection(context):
     wall = select.last_wall(P, sel) if P is not None and not anchors else None
     group = select.selected_group(P, sel) if P is not None and not anchors else None
     return root, P, anchors, cs, wall, group
+
+
+def lock_action_rows(items, room):
+    """the group sheet's lock actions (Separate X Junctions, Recalculate Glued Locks), G12: no full-width row (that is
+    for one main action of a panel) — at the width of their texts, apart (G14), on one row where `room` holds both"""
+    if not items:
+        return []
+    return button_rows(bpy.context, items, room)
 
 
 def group_rows(context, P, room=ROOM):
@@ -1086,7 +1420,8 @@ def group_rows(context, P, room=ROOM):
     root, P_, sel = select.current(context)
     g = select.selected_group(P, sel)
     if g is None:
-        return [[('label', 'Nothing selected', 'INFO')], [act('new_group')], *hidden_rows(P, sel, context, room)], '(root level)'
+        hidden = hidden_rows(P, sel, context, room)
+        return [[('label', 'Nothing selected', 'INFO')], [buttons(context, act('new_group'))], *([[GAP], *hidden] if hidden else [])], '(root level)'   # (G12: at the width of its text)
     # the colour (part 2 of 21/10/2026): when a group above has a colour, that colour is the one the curves and walls
     # show (tintOf 754) — a row says where it comes from; the swatch is locked while it is covered (part 3 of the
     # second manual test of 21/10/2026: changing it did nothing). A group with a colour of its own gets Clear Color
@@ -1104,13 +1439,27 @@ def group_rows(context, P, room=ROOM):
         rows = [[text(g.name, 'OUTLINER_COLLECTION')], [cols((None, [swatch]), *clear, eye)]]
     if cov is not None:
         rows.append([text(f'Color from {cov.name}', 'LINKED')])
-    rows += [[act('new_subgroup', short=True), act('rename_group', short=True), act('delete_group', short=True)],
-             *label_and(group_label(P, g), MOVE_MENU, room, dim_op(act('detach', short=True), E.detachActs(P, g)))]   # (Detach beside them: the Connections block held it alone — part 1 of the lot ux7, the rows the hints need)
+    # (G12, G14, G15: the group's actions, where it lives and the lock actions at the width of their texts, apart, a gap
+    # between the three families)
+    rows += [[buttons(context, act('new_subgroup', short=True), act('rename_group', short=True), act('delete_group', short=True))], [GAP],
+             *label_buttons(context, group_label(P, g), MOVE_MENU, dim_op(act('detach', short=True), E.detachActs(P, g)), room=room)]   # (Detach beside them: the Connections block held it alone — part 1 of the lot ux7, the rows the hints need)
+    from .ops_xjunc import group_item
+    sx = group_item(P, g)                                           # (1.1f: separateGroupX, shown with an X that walls run across, 11040 — before the glued locks, as there)
+    n_glued = ops_walls.glued_count(P, g)                           # (the original shows Recalculate with two or more glued locks, 11045)
+    locks_ = lock_action_rows([it for it in (sx, act('recalc_locks', text=f'Recalculate Glued Locks ({n_glued})') if n_glued >= 2 else None) if it is not None], room)
+    rows += [[GAP], *locks_] if locks_ else []
     hair = not g.guidesGroup and not g.meshesGroup
     # part 1 of the lot ux7: what changes nothing now is dimmed, with why and where (core/effects.py)
     mode_ok = E.modeActs(P, g); loose_ok = E.looseActs(P, g) if hair else True
-    display = [[cols((None, [enum('group_guides', 'Curves', mode_ok)]), (FREE_COL, [('toggle', 'group_loose', 'Free Curves', 'CURVE_DATA', *dim(loose_ok))]))] if hair else [enum('group_guides', 'Curves', mode_ok)]]
-    dwhy = (('No curves of its own: set the mode on its sub-groups.' if G.subGroups(P, g)[1:] else 'No curves yet: the mode acts on the curves drawn here.') if not mode_ok else   # (guidesShown 11914 reads the mode of an item's own group)
+    # (G6: "Curves:" in the column of names, its three modes at the width of their texts; Free Curves apart beside them,
+    # in the rest of the row — a column of its own text's width and the free one after it would leave the row 0.15
+    # units short of the free column's least)
+    curves = enum('group_guides', '', mode_ok)
+    if hair:
+        display = [[cols((fit.label_need('Curves:', False), [('label', 'Curves:', 'NONE')]), (item_need(context, curves), [curves]), APART, (None, [('prop', 'group_loose', 'Free Curves', *dim(loose_ok))]))]]   # (a checkbox: rule 7 of lot 1.2b)
+    else:
+        display = [[fitted(context, 'Curves', curves)]]
+    dwhy = (('No curves of its own: set the mode on its sub-groups.' if G.subGroups(P, g)[1:] else 'No curves yet: the mode acts on the curves drawn here.') if not mode_ok else   # (guidesShown 16440 reads the mode of an item's own group)
             ('Free Curves acts in Auto mode only.' if (g.guides or 'auto') != 'auto' else 'Free Curves: no free curve here (one with no wall, modifier or crown).') if not loose_ok else None)
     rows.append(block('group_display', 'Display', 'HIDE_OFF', display, True, dwhy))
     if hair:
@@ -1119,14 +1468,14 @@ def group_rows(context, P, room=ROOM):
         if state == 'via':                                          # part 2 of 21/10/2026: included through a ticked group above — the list's dimmed ticked box (the click: a mesh of its own)
             kind, unit = ops_groups.where_in(P, g, via)             # U7 A: merged / apart / in another sub-group's piece
             full = f'Converted with {via.name}' + (f' (piece of {unit.name})' if kind == 'with' else f', {kind}')
-            if fit.button_need(full, True) <= room - BOX_PAD:
-                tick_rows = [[('op', 'hairmesh.tick_group', full, 'CHECKBOX_HLT', {'group': g.id, 'toggle': True}, {'active': False})]]
+            if fit.button_need(full, True) <= room - BOX_PAD - 0.5:
+                tick_rows = [[buttons(context, ('op', 'hairmesh.tick_group', full, 'CHECKBOX_HLT', {'group': g.id, 'toggle': True}, {'active': False}))]]
             else:                                                   # (long names: the button and what it means under it, never cut)
                 more = f'Into the mesh of {via.name}, ' + (f'in the piece of {unit.name}.' if kind == 'with' else 'merged with the rest of it.' if kind == 'merged' else 'a piece of its own.')
-                tick_rows = [[('op', 'hairmesh.tick_group', 'Converted with a Group Above', 'CHECKBOX_HLT', {'group': g.id, 'toggle': True}, {'active': False}), why_item(more)]]
+                tick_rows = [[with_why(buttons(context, ('op', 'hairmesh.tick_group', 'Converted with a Group Above', 'CHECKBOX_HLT', {'group': g.id, 'toggle': True}, {'active': False})), more)]]
         else:
             makes = state != 'ticked' or g.id in {x.id for x, _n, _k in (ops_groups.plan_of(P) or [])}
-            tick_rows = [[('toggle', 'group_ticked', 'Convert This Group' + (' (No Mesh)' if not makes else ' (Own Mesh)' if state == 'ticked' and via is not None else ''), 'CHECKBOX_HLT')]]
+            tick_rows = [[buttons(context, ('prop', 'group_ticked', 'Convert This Group' + (' (No Mesh)' if not makes else ' (Own Mesh)' if state == 'ticked' and via is not None else '')))]]   # (a checkbox: rule 7 of lot 1.2b)
         # U4 (15/10/2026): the group's step edits the group alone; Match gives it (and the groups inside) the project
         # loop step, which the button says (part 2 of the lot ux7: the row "Project loop step" joined the button)
         match = dim_op(act('match', text=f'Match Project: {ops_groups.step_text(ps)}'), E.matchActs(P, g))   # (dimmed: already the project's)
@@ -1134,25 +1483,39 @@ def group_rows(context, P, room=ROOM):
             match = (*match[:3], 'ERROR', *match[4:])
         locks, _crowns = E.convReaders(P, {g.id}); step_ok = E.stepReaders(P, {g.id}); lock_ok = locks > 0
         mwhy = E.mergeWhy(P, g); cont_ok = E.containerActs(P, g)
-        conv = [*tick_rows,
-                [('prop', 'group_step', 'Loop Step', *dim(step_ok)), match],
-                [('prop', 'group_dev', 'Deviation', *dim(lock_ok)), ('prop', 'group_straighten', 'Fix Sharp Angles', *dim(lock_ok))],
-                [('prop', 'group_loop_orient', 'Loops Horiz ↔ Perp', *dim(lock_ok))],
-                [enum('group_tip_mode', 'Tips', lock_ok), ('prop', 'group_relax', 'Relax', *dim(lock_ok))],
-                [('toggle', 'group_merge_trunks', 'Merge Shared Trunks', MERGE_ICON, *dim(mwhy is None)), ('toggle', 'group_container', 'Container', 'FILE_FOLDER', *dim(cont_ok))]]
+        # (G13: each value named outside its field, one to a row; the Loop Step joined to Match, the button that fills it;
+        # G15: a gap between the switch, the values and the checkboxes)
+        conv = [*tick_rows, [GAP],
+                [field('Loop Step', ('prop', props.measure(P, 'group_step'), '', *dim(step_ok)), (item_need(context, match), [match]))],
+                [field('Deviation', ('prop', 'group_dev', '', *dim(lock_ok)))],
+                [field('Fix Sharp Angles', ('prop', 'group_straighten', '', *dim(lock_ok)))],
+                [field('Loop Direction', ('prop', 'group_loop_orient', '', *dim(lock_ok)))],
+                [fitted(context, 'Tips', enum('group_tip_mode', '', lock_ok))],
+                [field('Relax', ('prop', 'group_relax', '', *dim(lock_ok)))],
+                [GAP],
+                [('prop', 'group_proxy', 'Detail Proxy', *dim(lock_ok))],   # (1.0.3: read by the row tables, as the sliders above)
+                [buttons(context, ('prop', 'group_merge_trunks', 'Merge Shared Trunks', *dim(mwhy is None)), ('prop', 'group_container', 'Container', *dim(cont_ok)))]]   # (lot 1.2a, decision 16: Merge Shared Trunks a checkbox, as Detail Proxy; Container one too since rule 7 of lot 1.2b)
         rows.append(block('group_conversion', 'Conversion — This Group Only', 'MOD_REMESH', conv, True, conversion_why(P, g, lock_ok, step_ok, mwhy, cont_ok, state) or None))   # 1c (21/10/2026): selecting a group does not tick it; these sliders edit it alone (setGroupConv), the Conversion tab the ticked groups
     on, ax, plane = G.symInfo(P, g)
-    swhy = E.symWhy(P, g)
-    sym = [[('toggle', 'group_sym_on', 'Symmetry', 'MOD_MIRROR', *dim(swhy is None)), enum('group_sym_axis', 'Axis', on and swhy is None)],
-           [dim_op(('op', 'hairmesh.apply_symmetry', 'Apply Symmetry', 'MOD_MIRROR', {}), on)]]   # 4.10: applySymmetry (8689: disabled while off — dimmed, its tooltip says why)
-    say = f'Mirror Plane: {ax.upper()} = {round(plane, 2) + 0.0:.2f} (Head Center). ' + (sym_why_text(g, swhy) if swhy else SYM_ON_CONVERT)   # (it acts, but only on Convert: when it shows)
-    rows.append(block('group_symmetry', 'Symmetry', 'MOD_MIRROR', sym, False, say))
-    return rows, g.name
+    axis_ok = on                                                    # (the switch always acts, as the original's checkbox: the live mirror)
+    # the switch is the checkbox of the block's header; inside, its controls alone, in fixed columns: the label outside
+    # the field, X Y Z packed at their own width (never stretched over the row), a gap between the two families, and
+    # Apply Symmetry under X Y Z at the width of its text
+    sym_axis = enum('group_sym_axis', '', axis_ok)
+    sym_apply = ('op', 'hairmesh.apply_symmetry', 'Apply Symmetry', 'MOD_MIRROR', {}, {'active': bool(on)})   # 4.10: applySymmetry (12646: disabled while off — dimmed, its tooltip says why; `active` in both states: the same row, lot 1.2a)
+    label_w = fit.label_need('Axis:', False)
+    sym = [[cols((label_w, [('label', 'Axis:', 'NONE')]), (item_need(context, sym_axis), [sym_axis]),
+                 (None, [why_or_slot(None if axis_ok else SYM_AXIS_OFF)]))],   # (a property has no dynamic tooltip: the "i" of the row says why, G2; its place kept when there is none, lot 1.2a)
+           [GAP],
+           [cols((label_w, []), (item_need(context, sym_apply), [sym_apply]), (None, []))]]
+    say = f'Mirror Plane: {ax.upper()} = {round(plane, 2) + 0.0:.2f} (Head Center). ' + sym_live_text(g, E.symConvertWhy(P, g))
+    rows.append(block('group_symmetry', 'Symmetry', 'MOD_MIRROR', sym, False, say, ('toggle', 'group_sym_on', '', 'NONE')))
+    return align_fields(rows), g.name
 
 
 def conversion_why(P, g, lock_ok, step_ok, mwhy, cont_ok, state):
     """why the conversion values of a group's sheet are dimmed, and where to do what was probably wanted (part 1 of
-    the lot ux7; core/effects.py: a lock reads the values of the group above its first curve, convOf 1672)"""
+    the lot ux7; core/effects.py: a lock reads the values of the group above its first curve, convOf 1845)"""
     out = []
     own = any(E.nearestGroup(P, s) is g for s in P.surfaces())
     inside = any(G.isDescendant(P, s.id, g.id) for s in P.surfaces())
@@ -1185,22 +1548,27 @@ def conversion_why(P, g, lock_ok, step_ok, mwhy, cont_ok, state):
     return ' '.join(out)
 
 
-SYM_ON_CONVERT = 'Mirror this group on Convert, or click Apply Symmetry to generate editable curves now'
-# 3b of the lot ux8: in a ticked group with no walls the Loop Step stays live — setConv (9105) makes it the project loop
+SYM_LIVE = 'The mirrored half shows live while editing and goes into the mesh on Convert; Apply Symmetry makes it editable curves now'
+SYM_AXIS_OFF = 'Symmetry is off: switch it on above to mirror this group across the axis'
+
+
+def sym_live_text(g, why):
+    """what the Symmetry of a group does: the live mirror always; the mesh unless Convert reads another group's switch
+    (core/effects.symConvertWhy)"""
+    if why is None:
+        return SYM_LIVE
+    if why[0] == 'mesh':
+        on_convert = (f'On Convert, {g.name} goes into the mesh of {why[1].name}, which is mirrored by the Symmetry of '
+                      f'{why[1].name} (with it off, of the nearest group above it with Symmetry on): switch it there for the mesh')
+    else:
+        on_convert = f'On Convert, the meshes inside follow {why[1].name}, whose own Symmetry is on'
+    return f'The mirrored half shows live while editing. {on_convert}. Apply Symmetry makes it editable curves now'
+# 3b of the lot ux8: in a ticked group with no walls the Loop Step stays live — setConv (13186) makes it the project loop
 # step S.step too, which the welded-trunk backfill between locks reads (backfillTrunk with CP = S, 2726) and the groups
 # made from now on start with (createGroup -> groupConv -> defaultStep)
 STEP_LIVE_HINT = ('The ticked groups have no walls yet: these values apply to the walls made in them. The Loop Step stays live: '
                   'it also sets the project loop step, used by the welded-trunk backfill between locks and by the groups made from now on.')
 RECALC_HINT = 'Recalculate: nothing to reset. It acts only on a handle frozen by "Delete Anchor, Keep Shape" or on a Smoothness below 1.'
-
-
-def sym_why_text(g, why):
-    """why the Symmetry switch of a group changes nothing now (core/effects.symWhy)"""
-    if why[0] == 'mesh':
-        return f'{g.name} goes into the mesh of {why[1].name}, which follows the Symmetry of {why[1].name} (and of the groups above it): switch it there.'
-    if why[0] == 'inside':
-        return f'The meshes inside follow {why[1].name}, whose own Symmetry is on.'
-    return f'Symmetry acts on Convert: tick {g.name} or a parent group in Conversion'
 
 
 def label_and(label, item, width=ROOM, *more):
@@ -1303,7 +1671,7 @@ def defaults_text(P):
             'Step acts here (welded trunks between locks, the ≠ marks); new groups start with these values.'), True
 
 
-STEP_COL = 2.4                                                      # the tree's loop step column ("15.5 ≠", "1550 ≠")
+STEP_COL = 2.4                                                      # the tree's loop step column at its narrowest; wider for its texts ("1.55 cm ≠", tree_step_col)
 TREE_TEXT_MIN = 3.0                                                 # the least room a tree's text wraps in
 ONLY_COL = 1.0                                                      # its Only This column (★)
 MESH_COL = 1.0                                                      # its column of the mesh icon (a group that makes a mesh of its own)
@@ -1349,7 +1717,17 @@ def only_item(g, P=None):
     return ('op', *ACT['tick_only'][:1], '', ACT['tick_only'][3], {**ACT['tick_only'][4], 'group': g.id}, opts)
 
 
-def tree_entry_row(P, entry, room=ROOM, walls=None):
+def tree_step_text(P, g):
+    """the loop step a row of the Conversion list says, in Blender's unit; "≠" when it is not the project's"""
+    return ops_groups.step_text(G.convShown(P, g)['step']) + (' ≠' if G.stepOff(P, g) else '')
+
+
+def tree_step_col(P, entries):
+    """the list's loop step column: STEP_COL, or wider so that every row's text is whole (the same in every row)"""
+    return max([STEP_COL, *(fit.label_need(tree_step_text(P, e[0]), False) for e in entries)])
+
+
+def tree_entry_row(P, entry, room=ROOM, walls=None, step_col=None):
     """one group of the Conversion list as a 'cols' row: the arrow, the checkbox with the name, its walls and, closed, how
     many of the groups inside are ticked (ops_groups.tick_parts, whole in the checkbox's tooltip), the mesh icon where
     it makes a mesh of its own, its own loop step ("≠" when it differs from the project's, U4) and Only This. A list has
@@ -1358,12 +1736,13 @@ def tree_entry_row(P, entry, room=ROOM, walls=None):
     walls = ops_groups.wall_counts(P) if walls is None else walls
     _parts, op = ops_groups.tick_parts(P, g, state, via, inside, makes, walls)
     said = f'{g.name} ({walls.get(g.id, 0)})' + (f' · {inside}/{total}' if total else '')
-    st = ops_groups.step_text(G.convShown(P, g)['step']) + (' ≠' if G.stepOff(P, g) else '')
+    st = tree_step_text(P, g)
+    col = max(STEP_COL, fit.label_need(st, False)) if step_col is None else step_col
     left = depth + 1.0
     width = room - LIST_PAD
     free = width - left - MESH_COL - ONLY_COL - fit.ICON - fit.CLIP_PAD
-    right = [(STEP_COL, [('label', st, 'NONE')])]
-    if fit.units(said) > free - STEP_COL:
+    right = [(col, [('label', st, 'NONE')])]
+    if fit.units(said) > free - col:
         right = []
         if fit.units(said) > free:
             said = g.name
@@ -1374,7 +1753,9 @@ def tree_entry_row(P, entry, room=ROOM, walls=None):
 
 def tree_list_rows(context, P, room=ROOM):
     """the rows of the Conversion list, one per group shown (what its draw_item draws; the tests)"""
-    return [[tree_entry_row(P, e, room)] for e in conversion_tree(context, P)]
+    entries = conversion_tree(context, P)
+    col = tree_step_col(P, entries)
+    return [[tree_entry_row(P, e, room, step_col=col)] for e in entries]
 
 
 class HAIRMESH_UL_conversion(bpy.types.UIList):
@@ -1388,6 +1769,7 @@ class HAIRMESH_UL_conversion(bpy.types.UIList):
         TREE['P'] = P
         TREE['entries'] = {e[0].id: e for e in conversion_tree(context, P)} if P is not None else {}
         TREE['walls'] = ops_groups.wall_counts(P) if P is not None else {}
+        TREE['step_col'] = tree_step_col(P, TREE['entries'].values()) if P is not None else STEP_COL
         pos = {gid: i for i, gid in enumerate(TREE['entries'])}
         name = self.filter_name.lower()                             # (the list's own search field)
         shown = [r.gid in pos and name in TREE['entries'][r.gid][0].name.lower() for r in rows]
@@ -1400,7 +1782,7 @@ class HAIRMESH_UL_conversion(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index=0):
         e = TREE['entries'].get(item.gid)
         if e is not None:
-            draw_item(layout, data, tree_entry_row(TREE['P'], e, TREE['room'], TREE['walls']), TREE['room'] - LIST_PAD)
+            draw_item(layout, data, tree_entry_row(TREE['P'], e, TREE['room'], TREE['walls'], TREE.get('step_col')), TREE['room'] - LIST_PAD)
 
 
 NO_GROUPS = 'No groups to open or close yet'
@@ -1459,7 +1841,7 @@ def meshes_text(P, room=ROOM):
 
 
 def sliders_text(P, t, room=ROOM):
-    """what the Conversion sliders edit: the ticked groups and the groups nested in them (convTargets 9045)"""
+    """what the Conversion sliders edit: the ticked groups and the groups nested in them (convTargets 13047)"""
     n = len(G.groupsOf(P))
     if len(t) == n > 3:
         return f'Sliders edit all {n} groups (ticked, or inside a ticked group).'
@@ -1469,7 +1851,7 @@ def sliders_text(P, t, room=ROOM):
 def conversion_rows(context, P, room=ROOM, list_menu=False):
     """The Conversion tab (renderConvList + the sliders, 9028-9110): Tick Top Groups / Tick Every Group / Uncheck All (U7
     C) and Expand / Collapse All, the groups' list with their own loop step (U4) and Only This, one line saying what
-    Convert makes and what the sliders edit (the ticked groups and the groups nested in them: convTargets 9045; with
+    Convert makes and what the sliders edit (the ticked groups and the groups nested in them: convTargets 13047; with
     nothing ticked the project defaults), the names in its tooltip, the sliders (dimmed when they change nothing), the
     loop step from the active object (the reference cube's place), Convert. The list shows as many groups as the 18
     rows leave room for; the wheel scrolls the rest."""
@@ -1481,10 +1863,11 @@ def conversion_rows(context, P, room=ROOM, list_menu=False):
     if list_menu:                                                   # Object > HairMesh: every group, its whole text (a menu widens to it), no list
         return [head] + [[ops_groups.tick_item(P, e[0], e[2], e[3], e[6], e[7]), only_item(e[0], P)] for e in conversion_tree(context, P)] + below
     expand = (1.0, [('op', 'hairmesh.expand_all', '', icons.EXPAND_ALL, {}, {'list_text': 'Expand / Collapse All'})])
-    if row_fits(context, head, room - 1.0):
-        top = [[cols((None, head), expand)]]
+    ticks = ('cols', [*buttons(context, head)[1], expand])          # (G12, G14: at the width of their texts, joined — one family, the three tick the list (the owner's call) —; Expand / Collapse All at the end of the row, over the list)
+    if cols_fit(context, ticks[1], room):
+        top = [[ticks]]
     else:                                                           # (a narrow N panel: one button per row, Expand / Collapse All beside the first)
-        top = [[cols((None, [head[0]]), expand)]] + [[it] for it in head[1:]]
+        top = [[('cols', [*buttons(context, head[0])[1], expand])]] + [[buttons(context, it)] for it in head[1:]]
     n = len(conversion_tree(context, P))
     return top + [[('list', max(1, min(n, tree_space(context, below, room))), room)]] + below
 
@@ -1494,10 +1877,44 @@ def tree_space(context, below, room=ROOM):
     return max(TREE_MIN, MAX_ROWS - 2 - visible_rows(context, below, room))
 
 
+MERGE_AUTO_ALREADY = 'Already Auto (a quarter of the loop step). Typing a number in Merge Distance leaves Auto'
+
+
+def conv_targets(P):
+    """the groups the Conversion tab's sliders edit (a service group nested in a ticked one is a target too, never listed)"""
+    return [g for g in G.convTargets(P) if not g.guidesGroup and not g.meshesGroup]
+
+
+def merge_dist_why(P):
+    """(lot 1.1a-2) why Merge Distance changes nothing Convert makes now (its field and its Auto button dimmed), or
+    None: the same tests as the Conversion tab's rows (conversion_below)"""
+    t = conv_targets(P)
+    if t:
+        ids = {g.id for g in t}
+        if not E.convReaders(P, ids)[0]:
+            return 'The ticked groups have no walls yet: Convert reads the merge distance of the walls made in them.'
+        if not E.mergeReaders(P, ids):
+            return 'No piece of these meshes has two locks that take it from the ticked groups: there is nothing to merge.'
+    elif defaults_text(P)[1]:
+        if not G.defaultsUsers(P)[2]:
+            return 'No lock yet: locks made outside any group will use the project defaults.'
+        return 'No lock reads the project defaults: every lock is in a group with its own values (tick the groups to edit them).'
+    if not G.convValue(P, 'mergeTrunks'):
+        return 'Convert reads the merge distance only with Merge Shared Trunks on.'
+    return None
+
+
+def merge_auto_why(P):
+    """(lot 1.1a-2) why the Auto button beside Merge Distance does nothing now (dimmed, its tooltip and its report),
+    or None"""
+    if G.convUnchanged(P, 'mergeDist', None):
+        return MERGE_AUTO_ALREADY
+    return merge_dist_why(P)
+
+
 def conversion_below(context, P, room=ROOM):
     """the rows of the Conversion tab under the tree: what Convert makes, what the sliders edit, the sliders, Convert"""
-    t = G.convTargets(P)
-    t = [g for g in t if not g.guidesGroup and not g.meshesGroup]   # (a service group nested in a ticked one is a target too, never listed)
+    t = conv_targets(P)
     idle = False
     plan = ops_groups.plan_of(P)
     m = len(plan) if plan else 0
@@ -1520,12 +1937,21 @@ def conversion_below(context, P, room=ROOM):
             tip.append('Merge Shared Trunks: no piece of these meshes has two locks that take it from the ticked groups.')
     below = [[('label', ' · '.join(said), 'OUTLINER_OB_MESH'), why_item('\n'.join(tip))]]
     d = dim(not idle)                                               # (a value nothing reads: dimmed, still editable for the walls to come)
-    below += [[cols((None, [('prop', 'conv_step', 'Loop Step')]), (1.0, [act('step_from_object', short=True)]))],
-              [('prop', 'conv_dev', 'Deviation', *d), ('prop', 'conv_straighten', 'Fix Sharp Angles', *d)],
-              [('prop', 'conv_loop_orient', 'Loops Horiz ↔ Perp', *d)],
-              [enum('conv_tip_mode', 'Tips', not idle), ('prop', 'conv_relax', 'Relax', *d)],
-              [('toggle', 'conv_merge_trunks', 'Merge Shared Trunks', MERGE_ICON, *dim(merge_ok and not idle))]]
-    below += convert_rows(context, P, short=True)
+    # (G13: each value named outside its field, one to a row; a field joined to the buttons that fill it — the Loop Step to
+    # its eyedropper, Merge Distance to Pick and Auto —; the two checkboxes on one row, apart; G15: gaps between the families)
+    mok = merge_dist_why(P) is None
+    pick = dim_op(act('merge_dist_pick', short=True), mok); auto = dim_op(act('merge_dist_auto', short=True), merge_auto_why(P) is None)
+    fields = [[field('Loop Step', ('prop', props.measure(P, 'conv_step'), ''), (1.0, [act('step_from_object', short=True)]))],
+              [field('Deviation', ('prop', 'conv_dev', '', *d))],
+              [field('Fix Sharp Angles', ('prop', 'conv_straighten', '', *d))],
+              [field('Loop Direction', ('prop', 'conv_loop_orient', '', *d))],
+              [fitted(context, 'Tips', enum('conv_tip_mode', '', not idle))],
+              [field('Relax', ('prop', 'conv_relax', '', *d))],
+              [GAP],
+              [buttons(context, ('prop', 'conv_proxy', 'Detail Proxy', *d),   # (1.0.3: the checkbox #detailProxy, between Relax and Merge Shared Trunks as there, 574)
+                       ('prop', 'conv_merge_trunks', 'Merge Shared Trunks', *dim(merge_ok and not idle)))],   # (lot 1.2a, decision 16: a checkbox, as Detail Proxy)
+              [field('Merge Distance', ('prop', props.measure(P, 'conv_merge_dist'), '', *dim(mok)), (item_need(context, pick), [pick]), (item_need(context, auto), [auto]))]]
+    below += align_fields(fields) + [[GAP]] + convert_rows(context, P, short=True)
     return below
 
 
@@ -1578,7 +2004,7 @@ def icon_only(*items):
 
 
 def convert_why(P):
-    """why Convert makes nothing now (the original's toasts, startConversion 10012 / 10023), else None"""
+    """why Convert makes nothing now (the original's toasts, startConversion 14243 / 10023), else None"""
     from .convert_op import nothing_to_convert
     try:
         return nothing_to_convert(P)
@@ -1594,21 +2020,31 @@ def file_rows(root):
     if not path:
         return [[text('Not saved to a .hairmesh yet (Save asks where)', 'FILE_BLANK')]]
     folder, name = os.path.split(path)
-    rows = [[text(name, 'FILE_TICK' if not dirty else 'FILE')], [('label', f'in {short_folder(folder)}', 'BLANK1'), why_item(path)]]
+    rows = [[text(name, 'FILE_TICK' if not dirty else 'FILE')], folder_row(short_folder(folder, path), path)]
     if dirty:
         rows.append([('label', 'Unsaved changes in the .hairmesh', 'ERROR')])
     return rows
 
 
-def short_folder(folder, room=ROOM - 2.0):
-    """the end of a folder's path, as many of its last folders as a row shows ("…\\reference\\examples"): the whole
-    path is in the tooltip of the "i" beside it"""
-    parts = [x for x in folder.replace('/', '\\').split('\\') if x]
+def folder_row(shown, path):
+    """the row of a file's folder: "in " and `shown` (the end of its path), the "i" beside it with the whole path"""
+    return [('label', f'in {shown}', 'BLANK1'), why_item(path)]
+
+
+def short_folder(folder, path='', room=ROOM):
+    """the end of a folder's path, as many of its last folders as its row shows whole at `room` units
+    ("…\\reference\\examples"): measured on the row it is drawn in (folder_row: the "in " before it, the "i" beside it,
+    the share the row gives each); the whole path is in the tooltip of the "i" beside it. The system's own separator
+    and root: the leading slash on Linux and macOS, the drive and the backslash on Windows (split at both kinds of
+    slash, as a path saved on the other system can come in a .blend)"""
+    sep = os.path.sep
+    lead = sep * (len(folder) - len(folder.lstrip('/\\')))          # (the root's slash; the two of a network folder)
+    parts = [x for x in folder.replace('\\', '/').split('/') if x]
     for k in range(len(parts)):
-        t = ('…\\' if k else '') + '\\'.join(parts[k:])
-        if fit.label_need(t, True) <= room:
+        t = ('…' + sep if k else lead) + sep.join(parts[k:])
+        if row_fits(None, folder_row(t, path), room):
             return t
-    return '…\\' + parts[-1] if parts else folder
+    return '…' + sep + parts[-1] if parts else folder
 
 
 def save_acts(root):
@@ -1625,18 +2061,23 @@ MIGRATE_NO_PROJECT = ('Migrate Hair brings the hair of another .hairmesh into th
 def project_rows(context, root, P):
     """The Project tab: the name, the counts, the file (path, unsaved changes), the head, save / save as / import /
     new, migrate hair (3.7b) (without a project: new / import, and Migrate dimmed with what to do first)."""
-    if root is None:
-        return [[act('new_project', text='New Project...')], [act('import', text='Import .hairmesh...')],
-                [dim_op(act('migrate'), False), why_item(MIGRATE_NO_PROJECT)]]
+    if root is None:                                                # (G12: at the width of their texts, the files apart from Migrate)
+        return [[buttons(context, act('new_project', text='New Project...'), act('import', text='Import .hairmesh...'))], [GAP],
+                [with_why(buttons(context, dim_op(act('migrate'), False)), MIGRATE_NO_PROJECT)]]
     head = session.head_object(root)
     rows = [[('label', root.get('hairmesh_project', root.name), 'FILE')]]
     if P is not None:
         rows.append([('label', ' · '.join(ops_groups.counts(P)), 'CURVE_DATA')])
+        later = E.laterToolsText(P)
+        if later:
+            row: list = [('label', later[0], 'ERROR'), why_item(later[1])]   # (lot 1.1a: c.rib / c.path of 1.0.2, kept)
+            rows.append(row)
     rows += file_rows(root)
-    rows += [[act('set_head', text='Set Head' if head is None else f'Head: {head.name}')],
-             [dim_op(act('save', short=True), save_acts(root)), act('export', short=True)],
-             [act('import', short=True), act('new_project', short=True)],
-             [act('migrate')]]
+    # (G12, G14, G15: the head, the files and the migration at the width of their texts, a gap between the three; the
+    # four file actions joined, one family — the owner's call: apart, they read as four unrelated buttons)
+    rows += [[GAP], [buttons(context, act('set_head', text='Set Head' if head is None else f'Head: {head.name}'))], [GAP],
+             [buttons(context, [dim_op(act('save', short=True), save_acts(root)), act('export', short=True), act('import', short=True), act('new_project', short=True)])],
+             [GAP], [buttons(context, act('migrate'))]]
     return rows
 
 
@@ -1651,7 +2092,7 @@ def viewport_state(context):
 
 
 def options_rows(context):
-    """The Viewport tab: the live preview (and its rebuild), Drag on Head, the x-ray of the curves, the guide lines'
+    """The Viewport tab: the live preview (and its rebuild), Drag on Head, the X-Ray of the curves, the guide lines'
     opacity. Dimmed while they have nothing to act on — no wall to preview, no head to drag on, no curve to show
     through the head, no guide —, the reason in the "i" at the end of the row (a property has no tooltip of its own)."""
     from . import pick
@@ -1659,15 +2100,18 @@ def options_rows(context):
     walls, head_ok, curves = viewport_state(context)
     guides = bool(P is not None and P.guides())
 
-    def why(say):
-        return [why_item(say)] if say else []
     head_says = None if head_ok else 'Drag on Head needs a head: Project > Set Head.' if P is None or P.head is None else 'The head is hidden: its eye in the HairMesh Outliner (O).'
     xray_says = ('No curves yet.' if not curves else
-                 "In this view Blender's X-ray (Alt+Z) shows every curve and anchor through the head; this X-ray applies to the other views and the file." if pick.blender_xray(context) else None)
-    return [[('toggle', 'live_preview', 'Live Preview', LIVE_ICON, *dim(walls)), dim_op(act('rebuild', short=True), walls), *why(None if walls else 'No walls yet: the live preview shows them as they are made.')],
-            [('toggle', 'drag_on_head', 'Drag on Head', 'SNAP_FACE', *dim(head_ok)), *why(head_says)],
-            [('prop', 'settings_xray', 'X-ray', *dim(curves)), *why(xray_says)],
-            [('prop', 'settings_guide_opacity', 'Guide Opacity', *dim(guides)), *why(None if guides else 'No guides yet: Guides (4).')]]
+                 "In this view Blender's X-Ray (Alt+Z) shows every curve and anchor through the head; this X-Ray applies to the other views and the file." if pick.blender_xray(context) else None)
+    # (G12: the switches at the width of their texts, Rebuild apart; G13: the values named outside their sliders; G15: a
+    # gap between the switches and the values; the "i" of every row at its end, its place kept when there is none)
+    # (rule 7 of lot 1.2b: Live Preview and Drag on Head as checkboxes; the pie keeps its buttons)
+    return align_fields([[with_why(buttons(context, ('prop', 'live_preview', 'Live Preview', *dim(walls)), dim_op(act('rebuild', short=True), walls)),
+                                   None if walls else 'No walls yet: the live preview shows them as they are made.')],
+                         [with_why(buttons(context, ('prop', 'drag_on_head', 'Drag on Head', *dim(head_ok))), head_says)],
+                         [GAP],
+                         [field('X-Ray', ('prop', 'settings_xray', '', *dim(curves)), (1.0, [why_or_slot(xray_says)]))],
+                         [field('Guide Opacity', ('prop', 'settings_guide_opacity', '', *dim(guides)), (1.0, [why_or_slot(None if guides else 'No guides yet: Guides (4).')]))]])
 
 
 def _flat(rows):
@@ -1691,15 +2135,31 @@ def group_menu_items(context):
     g = select.selected_group(P, sel)
     if g is None:
         return [('label', 'No group selected (the HairMesh Outliner, O)', 'INFO'), act('new_group')]
+    from .ops_xjunc import group_item
+    sx = group_item(P, g)
     return [('label', g.name, 'OUTLINER_COLLECTION'), act('new_subgroup'), act('rename_group'), act('delete_group'), ('sep',),
-            act('match'), act('detach'), ('prop', 'group_visible', 'Visible'), ('prop', 'group_guides', 'Curves')] + ([act('clear_color')] if g.color else []) + [('sep',), MOVE_MENU]
+            act('match'), act('detach')] + ([sx] if sx is not None else []) + ([act('recalc_locks', text=f'Recalculate Glued Locks ({n})')] if (n := ops_walls.glued_count(P, g)) >= 2 else []) + [('prop', 'group_visible', 'Visible'), ('prop', 'group_guides', 'Curves')] + ([act('clear_color')] if g.color else []) + [('sep',), MOVE_MENU]
 
 
 def conversion_menu_items(context):
     root, P, _sel = select.current(context)
     if P is None:
         return [('label', 'No HairMesh project', 'INFO')]
-    return _list_items(conversion_rows(context, P, list_menu=True))
+    return named_fields(_list_items(conversion_rows(context, P, list_menu=True)))
+
+
+def named_fields(items):
+    """a list menu's items with each field's name back inside its control: "Loop Step:" and the field become the field
+    named Loop Step, as a menu row shows it (the menus keep their texts; an enum as buttons keeps its name before it)"""
+    out = []
+    for it in items:
+        prev = out[-1] if out else None
+        if (it[0] == 'prop' and not it[2] and not expanded(it) and prev is not None and prev[0] == 'label'
+                and prev[1].endswith(':') and prev[2] == 'NONE'):
+            out[-1] = ('prop', it[1], prev[1][:-1], *it[3:])
+        else:
+            out.append(it)
+    return out
 
 
 def move_to_group_menu_items(context):
@@ -1721,25 +2181,33 @@ def curve_rows(context, P, cs, room=ROOM):
     a click on a wall in Select selects it)."""
     hm = context.scene.hairmesh
     c = _curve_actions(hm, P, cs)
-    rows = [[c['label']], *label_and(group_label(P, cs[len(cs) - 1]), c['move'], room, c['delete_s'])]
+    rows = [[c['label']], *label_buttons(context, group_label(P, cs[len(cs) - 1]), c['move'], c['delete_s'], room=room)]   # (G12, G14: Move to Group and Delete at the width of their texts, apart)
     tb = next((t for t in P.tubes() if t.src == cs[len(cs) - 1].id), None)
     if tb is not None:                                              # (lot 4.7b, item 3, ours: the modifier of the curve, one click away — its sheet is the Modifiers')
-        rows.append([('op', 'hairmesh.select', f'Its Modifier: {tb.name}', 'MOD_SCREW', {'item': tb.id})])
-    shape = [[c['round']], [c['fair']]] + ([] if c['ring'] else [[c['even']]]) + [[c['reverse_s'], c['optimize_s'], c['recalc_s']]] + ([[c['merge_s']]] if c['merge_s'] else [])
-    rows.append(block('curve_shape', 'Shape', 'CURVE_DATA', shape, True, c['shape_why']))
-    walls = list(c['walls_rows'])
+        rows.append([buttons(context, ('op', 'hairmesh.select', f'Its Modifier: {tb.name}', 'MOD_SCREW', {'item': tb.id}))])
+    # (G13: the names outside the sliders, one to a row; G12, G14: the actions at the width of their texts, apart, a gap
+    # between the two families)
+    shape = [[field('Roundness', without_text(c['round']))], [field('Smoothing', without_text(c['fair']))]] + ([] if c['ring'] else [[field('Even Out Anchors', without_text(c['even']))]])
+    shape += [[GAP], *button_rows(context, [c['reverse_s'], c['optimize_s'], c['recalc_s'], *([c['merge_s']] if c['merge_s'] else [])], room - BOX_PAD)]
+    from . import ops_rib
+    rib = next((k for k in reversed(cs) if truthy(k.rib)), None)     # (1.1f: a flat lock's block; Shape and Walls closed beside it, the 18-row budget)
+    rows.append(block('curve_shape_rib' if rib else 'curve_shape', 'Shape', 'CURVE_DATA', shape, rib is None, c['shape_why']))
+    if rib is not None:
+        rows.append(ops_rib.curve_block(context, P, rib))
+    acts = list(c['walls'])
     if ops_walls.unite_offered(P, select.load(hm).prune(P).items):
-        walls.append([ops_walls.UNITE])                             # (4.10: Unite Locks, the original's curve pie 7927)
+        acts.append(ops_walls.UNITE)                                # (4.10: Unite Locks, the original's curve pie 10156)
+    walls = button_rows(context, acts, room - BOX_PAD)              # (G12, G14: at the width of their texts, apart)
     if c['drives']:
-        walls.append([text(c['drives'], 'MOD_LATTICE')])
+        walls += [*([[GAP]] if walls else []), [text(c['drives'], 'MOD_LATTICE')]]
     if walls:
-        rows.append(block('curve_walls', 'Walls', 'MOD_LATTICE', walls))
+        rows.append(block('curve_walls_rib', 'Walls', 'MOD_LATTICE', walls, False) if rib else block('curve_walls', 'Walls', 'MOD_LATTICE', walls))
     why = gizmo_why(context, P)
     rows.append(gizmo_block('curve_transform', context, hm, why is None, why))   # 3.8d: the curves move as items (gizmoTargets 4575)
     from .ops_profile import CLIP
-    if CLIP[0] is not None and not c['ring']:                       # (4.6: the curve panel's "Paste modifier" when one is copied and the curve is no ring, 8725)
-        rows.append([('op', 'hairmesh.paste_modifier', 'Paste Modifier', 'PASTEDOWN', {})])
-    return rows
+    if CLIP[0] is not None and not c['ring']:                       # (4.6: the curve panel's "Paste modifier" when one is copied and the curve is no ring, 12682)
+        rows.append([buttons(context, ('op', 'hairmesh.paste_modifier', 'Paste Modifier', 'PASTEDOWN', {}))])
+    return align_fields(rows)
 
 
 def wall_rows(context, P, sf, room=ROOM):
@@ -1748,11 +2216,14 @@ def wall_rows(context, P, sf, room=ROOM):
     group; other curves selected in the title."""
     w = ops_walls.wall_actions(context.scene.hairmesh, P, sf, short=True)
     sel = select.load(context.scene.hairmesh).prune(P)
-    unite = [[ops_walls.UNITE]] if ops_walls.unite_offered(P, sel.items) else []   # (4.10)
+    # (4.10. The owner's call on the capture: Unite Locks as wide as Move to Group and Delete above it together, so the two
+    # rows end at the same place; a gap above it and a gap before the Shape block, which also lets its corners round)
+    span = item_need(context, MOVE_MENU) + item_need(context, w['delete']) + fit.SPLIT_SPACE + fit.SPLIT_SLACK
+    unite = [[GAP], [cols((max(span, item_need(context, ops_walls.UNITE)), [ops_walls.UNITE]), (None, []))], [GAP]] if ops_walls.unite_offered(P, sel.items) else []
     label = ('label', w['label'][1] + more_curves(len(select.curves_of(P, sel))), w['label'][2])
     g = group_label(P, sf)
     where = ('label', f'{g[1].removeprefix("Group: ")} ({w["drivers"][1]})', g[2])
-    return [[label], *label_and(where, MOVE_MENU, room, w['delete'])] + unite + w['blocks']
+    return align_fields([[label], *label_buttons(context, where, MOVE_MENU, w['delete'], room=room)] + unite + w['blocks'])   # (G12, G14: at the width of their texts, apart)
 
 
 def pair(a, b, width=ROOM):
@@ -1769,12 +2240,20 @@ def anchor_rows(context, P, anchors):
     (between, through, optimize the selected, split, unweld, rotate junction) and Transform, closed."""
     hm = context.scene.hairmesh
     a = _anchor_actions(hm, P, anchors)
-    rows = [[a['label']], [a['delete_s'], a['keep_s']],
-            block('anchor_shape', 'Shape', 'SMOOTHCURVE', [[a['smooth'], a['recalc_s']]], True, a['smooth_why'])]
-    if a['more_rows']:
-        rows.append(block('anchor_weld', 'Weld / Split / Curves', 'DECORATE_KEYFRAME', a['more_rows']))
+    # (G13: Smoothness named outside its slider, Recalculate — which puts it back — joined to it as an icon; the actions at
+    # the width of their texts, apart)
+    shape = [[field('Smoothness', without_text(a['smooth']), (1.0, [a['recalc_s']]))]]
+    rows = [[a['label']], [buttons(context, a['delete_s'], a['keep_s'])],
+            block('anchor_shape', 'Shape', 'SMOOTHCURVE', shape, True, a['smooth_why'])]
+    more = ops_weld.anchor_more_items_short(P, anchors)
+    if more:
+        rows.append(block('anchor_weld', 'Weld / Split / Curves', 'DECORATE_KEYFRAME', button_rows(context, more, ROOM - BOX_PAD)))
+    from . import ops_rib
+    rb = ops_rib.anchor_block(context, P, select.load(hm).prune(P))  # (1.1f: Flat Lock at the Anchor)
+    if rb is not None:
+        rows.append(rb)
     rows.append(gizmo_block('anchor_transform', context, hm, True))
-    return rows
+    return align_fields(rows)
 
 
 def pie_slot(item):
@@ -1826,7 +2305,7 @@ def mesh_pie_items(context, P, m):
 def pie_items(context):
     """The 8 slots of the Shift+RMB pie for the current selection (W, E, S, N, NW, NE, SW, SE), by G3: HairMesh Menu in
     NE, Delete in S, Gizmo in SE where the selection can be transformed, a direction without an item empty. While a wall
-    is being cut, the cut alone (openMainPie 7892: `if (S.surfCut) { openCutPie(…); return; }`)."""
+    is being cut, the cut alone (openMainPie 11692: `if (S.surfCut) { openCutPie(…); return; }`)."""
     from .ops_scissors import cut_of, wall_cut_pie_items
     if cut_of(context) is not None:
         return wall_cut_pie_items(context)
@@ -1848,7 +2327,7 @@ def pie_items(context):
         # anchors, split, unweld, rotate junction); a disc's ring: Select the Disc, a selection no click gives at once
         if ring is not None:
             return [('op', 'hairmesh.disc_of_ring', 'Select the Disc', 'MESH_CIRCLE', {}), a['keep'], a['delete'], pie_box(a['smooth']), recalc, menu, a['more'], gizmo_slot(context, P)]
-        return [recalc, a['keep'], a['delete'], pie_box(a['smooth']), act('duplicate'), menu, a['more'], gizmo_slot(context, P)]
+        return [recalc, a['keep'], a['delete'], pie_box(a['smooth']), act('duplicate'), menu, a['more'], gizmo_slot(context, P)]   # (Select Lock Curves: in the SW submenu, ops_weld.anchor_more_items)
     if wall is not None:
         # a wall selected (3.5): the surface panel's actions and settings (select its curves, delete, the sliders)
         pie = list(ops_walls.wall_actions(hm, P, wall)['pie'])
@@ -1867,7 +2346,7 @@ def pie_items(context):
     if last is not None and last.type == 'tube' and not cs:
         from .ops_profile import tube_pie_items
         return tube_pie_items(context, P, last)                     # (4.6: Convert, its curve, the radii, Copy / Paste)
-    if last is not None and last.type in ('cap', 'skin', 'tip') and not cs:
+    if last is not None and last.type in ('cap', 'skin', 'tip', 'shell', 'even') and not cs:
         from .ops_topology import topo_pie_items
         return topo_pie_items(context, P, last)                     # (4.4: its controls, the Fill's Convert)
     if last is not None and last.type == 'guide' and not cs:
@@ -1892,6 +2371,9 @@ def pie_items(context):
     view = CONV.viewOf(P)
     w = pie_slot(c['cancel']) if P.conv else pie_slot(('toggle', 'live_preview', 'Live Preview', LIVE_ICON, *dim(walls)))
     e = pie_slot(c['confirm']) if P.conv else pie_slot(c['live'] if view == 'baked' else c['baked'])
+    if e[0] == 'empty':                                             # (1.1f: E free — Detect Fill Outline Here, where the pie opened over a 3D View)
+        from .ops_fill import detect_item
+        e = pie_slot(detect_item(context))
     return [w, e, act('new_group'), pie_slot(c['convert']), pie_slot(('toggle', 'drag_on_head', 'Drag on Head', 'SNAP_FACE', *dim(head_ok))), menu,
             pie_slot(dim_op(act('save'), save_acts(root))), OUTLINER_OP]
 
@@ -1922,26 +2404,26 @@ def popup_top(context):
 
 
 def selection_rows(context, room=ROOM):
-    """The Selection tab (the #props panel of the original, renderProps 8627: anchors first, else the last selected
+    """The Selection tab (the #props panel of the original, renderProps 12548: anchors first, else the last selected
     item — wall, group, curve), each as its sheet by category (anchor_rows, wall_rows, group_rows, curve_rows);
     nothing selected: New Group and the curves hidden by Auto (U2). `room`: the width it is drawn at. With the
     Scissors (3.8a), its panel first (renderToolPanel's ✂ Scissors, 8974): the modes, the help, Cut / Cancel."""
     if context.scene.hairmesh.subtool == 'DRAW':
-        # ours: the Draw page first (the original's Draw has no panel, renderToolPanel 8948), anything selected in a closed block below
+        # ours: the Draw page first (the original's Draw has no panel, renderToolPanel 12918), anything selected in a closed block below
         root, P, sel = select.current(context)
         if P is None:
             return _selection_rows(context, room)
         from .ops_draw import draw_tool_rows
-        return [*draw_tool_rows(context, P, room), block('draw_selection', 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
+        return [*draw_tool_rows(context, P, room), block(SUBTOOL_SELECTION['DRAW'], 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
     if context.scene.hairmesh.subtool == 'SCISSORS':
         from .ops_scissors import scissors_rows
-        return [*scissors_rows(context), block('scissors_selection', 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
+        return [*scissors_rows(context), block(SUBTOOL_SELECTION['SCISSORS'], 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
     if context.scene.hairmesh.subtool == 'BRUSH':
         from .brush import anchor_brush_rows
-        return [*anchor_brush_rows(context), block('brush_selection', 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
+        return [*anchor_brush_rows(context), block(SUBTOOL_SELECTION['BRUSH'], 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
     if context.scene.hairmesh.subtool == 'EDGES':
         from .ops_edges import edges_rows
-        return [*edges_rows(context, room), block('edges_selection', 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
+        return [*edges_rows(context, room), block(SUBTOOL_SELECTION['EDGES'], 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
     if context.scene.hairmesh.subtool == 'CROWN':
         # 4.3: the Crown's panel first (renderToolPanel 8960-8968: the help, Symmetric, + Create), then the selected
         # crown's sheet (8967: the last crown of S.sel), anything else selected in a closed block below
@@ -1951,7 +2433,7 @@ def selection_rows(context, room=ROOM):
         k = selected_crown(P, sel) if P is not None else None
         if k is not None:
             return rows + crown_rows(context, P, k, room)
-        return [*rows, block('crown_selection', 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
+        return [*rows, block(SUBTOOL_SELECTION['CROWN'], 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
     if context.scene.hairmesh.subtool == 'GUIDES':
         # 4.2: the Guides' panel first (renderToolPanel 9015-9025: the modes, the help, + Create), then the selected
         # guide's sheet (or the settings for new guides); anything else selected in a closed block below
@@ -1969,13 +2451,13 @@ def selection_rows(context, room=ROOM):
             ring = selected_ring(P, sel)
             if ring is not None:
                 return rows + ring_rows(context, P, ring, room)     # (4.2c: a ring clicked in Guides: its sheet, open)
-        return [*rows, block('guides_selection', 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
+        return [*rows, block(SUBTOOL_SELECTION['GUIDES'], 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
     return _selection_rows(context, room)
 
 
 def modifiers_rows(context, room=ROOM):
     """The Modifiers tab (the owner's decision: a tab of the D, not a sub-tool; the original pins its panel, pinMod 6918):
-    Profile / Extra / Topology (modifierPanel 6915, 6928-6936), the page, then the sheet of the selected modifier, Extra,
+    Profile / Extra / Topology (modifierPanel 10259, 6928-6936), the page, then the sheet of the selected modifier, Extra,
     Cap, Fill holes or Density (the last one of S.sel). The rest of the selection is the Selection tab's."""
     from .ops_extra import extra_tab_rows, xmod_rows
     from .ops_profile import mod_tab_row, profile_tab_rows, tube_rows
@@ -2012,19 +2494,19 @@ def _selection_rows(context, room=ROOM):
         return mesh_rows(context, P, last, room)
     if last is not None and last.type == 'crown':
         from .ops_crown import crown_rows
-        return crown_rows(context, P, last, room)                   # 4.3: the crown sheet (crownProps 7805)
+        return crown_rows(context, P, last, room)                   # 4.3: the crown sheet (crownProps 11415)
     if last is not None and last.type == 'guide':
         from .ops_guides import guide_rows
-        return guide_rows(context, P, last, room)                   # 4.2: the guide sheet (guideControls 8843)
+        return guide_rows(context, P, last, room)                   # 4.2: the guide sheet (guideControls 12807)
     if last is not None and last.type == 'tube':
         from .ops_profile import tube_rows
-        return tube_rows(context, P, last, room)                    # 4.6: the sheet of a Profile modifier (tubeProps 7143)
+        return tube_rows(context, P, last, room)                    # 4.6: the sheet of a Profile modifier (tubeProps 10493)
     if last is not None and last.type == 'xmod':
         from .ops_extra import xmod_rows
-        return xmod_rows(context, P, last, room)                    # 4.7b: the sheet of an Extra (xmodProps 7039)
-    if last is not None and last.type in ('cap', 'skin', 'tip'):
+        return xmod_rows(context, P, last, room)                    # 4.7b: the sheet of an Extra (xmodProps 10389)
+    if last is not None and last.type in ('cap', 'skin', 'tip', 'shell', 'even'):
         from .ops_topology import topo_sheet
-        return topo_sheet(context, P, last, room)                   # 4.4: the sheet of a Cap / Fill holes / Density (capProps 7341, skinProps 9490, tipProps 7333)
+        return topo_sheet(context, P, last, room)                   # 4.4: the sheet of a Cap / Fill holes / Density (capProps 7341, skinProps 13595, tipProps 10682)
     if cs:
         return curve_rows(context, P, cs, room)
     rows, _title = group_rows(context, P, room)
@@ -2038,21 +2520,21 @@ def mesh_rows(context, P, m, room=ROOM):
     q = sum(1 for f in d.faces if len(f) == 4) if d else 0
     t = sum(1 for f in d.faces if len(f) == 3) if d else 0
     say = f'{"Awaiting confirmation (orange preview). " if m.pending else ""}Vertices: {len(d.pos) if d else 0}, quads: {q}, tris: {t}'
-    return [*pair(('label', m.name, 'MESH_DATA'), group_label(P, m), room), [text(say, 'INFO')]] + convert_rows(context, P, short=True)
+    return [*pair(('label', m.name, 'MESH_DATA'), group_label(P, m), room), [text(say, 'INFO')], [GAP]] + convert_rows(context, P, short=True)   # (G15: a gap before the actions)
 
 
-def popup_tabs(context, list_menu=False):
-    """The tabs of the HairMesh Menu (U5): key -> rows (`list_menu`: as the list menu shows them)"""
+def popup_tabs(context):
+    """The tabs of the HairMesh Menu (U5): key -> rows"""
     root, P, _sel = select.current(context)
-    return {'SELECTION': selection_rows(context), 'MODIFIERS': modifiers_rows(context), 'CONVERSION': conversion_rows(context, P, list_menu=list_menu) if P is not None else [[('label', 'No HairMesh project', 'INFO')]],
+    return {'SELECTION': selection_rows(context), 'MODIFIERS': modifiers_rows(context), 'CONVERSION': conversion_rows(context, P) if P is not None else [[('label', 'No HairMesh project', 'INFO')]],
             'OPTIONS': options_rows(context) if root is not None else [[('label', 'No HairMesh project', 'INFO')]], 'PROJECT': project_rows(context, root, P)}
 
 
-def popup_sections(context, list_menu=False):
-    """The HairMesh Menu as sections (title, icon, rows): the top row, then the tabs in order — what the list
-    menu (Object > HairMesh) shows one after the other, and what the tests read."""
-    tabs = popup_tabs(context, list_menu)
-    top = [it for it in popup_top(context) if it[0] != 'sep' and it[1] != 'hairmesh.undo_step'] + ([HELP_OP] if list_menu else [])   # (the list menu sits under Blender's own Edit > Undo; the "?" of the tab column: How To)
+def popup_sections(context):
+    """The HairMesh Menu as sections (title, icon, rows): the top row, then the tabs in order, what the tests read
+    (tests/helpers/dlist.py; the "?" of the tab column, How To, is draw_popup's)"""
+    tabs = popup_tabs(context)
+    top = [it for it in popup_top(context) if it[0] != 'sep' and it[1] != 'hairmesh.undo_step']
     return [('Sub-tool', 'TOOL_SETTINGS', [top])] + [(label, icon, tabs[key]) for key, label, _d, icon, _n in TABS]
 
 
@@ -2074,7 +2556,7 @@ SELECT_HELP = '\n'.join(('Click: select a curve, a wall or an anchor. Shift + cl
                          'Drag an anchor: move it. Shift while dragging: slide it along the curve.',
                          'B + drag: smoothness of the anchor.',
                          'G / R / S: move, rotate, scale. X / Y / Z lock an axis, Esc cancels.',
-                         'E: Move gizmo.',
+                         'E: extrude the curve from its first or last anchor (the new anchor moves as with G). W: Move gizmo.',
                          'H: hide the selection. Shift + H: hide the rest. Alt + H: reveal.',
                          'Shift + right click: the pie (derived selections: a wall\'s curves, the curves a guide crosses).'))
 DRAW_HELP = '\n'.join(('Click: place an anchor on the head.', 'Enter: finish the curve.', 'Esc: cancel the curve.'))
@@ -2106,9 +2588,9 @@ def how_to(context):
     sub = hm.subtool
     label = next((t[1] for t in SUBTOOLS if t[0] == sub), sub.title())
     if sub == 'SCISSORS':
-        from .ops_scissors import HELP_CURVE, HELP_SURFACE
+        from .ops_scissors import HELP
         from .props import CUT_MODES
-        return f'Scissors > {next(m[1] for m in CUT_MODES if m[0] == hm.cut_mode)}', HELP_CURVE if hm.cut_mode == 'CURVE' else HELP_SURFACE
+        return f'Scissors > {next(m[1] for m in CUT_MODES if m[0] == hm.cut_mode)}', HELP[hm.cut_mode]
     if sub == 'GUIDES':
         from .ops_guides import HELP
         from .props import GUIDE_MODES
@@ -2125,6 +2607,9 @@ def how_to(context):
     if sub == 'DRAW' and hm.draw_mode == 'FREEHAND':
         from .ops_draw import FREEHAND_HELP
         return 'Draw > Freehand', FREEHAND_HELP
+    if sub == 'DRAW' and hm.draw_mode == 'LOCK':
+        from .ops_draw import LOCK_HELP
+        return 'Draw > Lock', LOCK_HELP
     return label, {'SELECT': SELECT_HELP, 'DRAW': DRAW_HELP}[sub]
 
 
@@ -2159,16 +2644,20 @@ class HAIRMESH_OT_how_to(bpy.types.Operator):
 
 
 def menu_items(context):
-    """The HairMesh Menu as a plain list (Object > HairMesh): the sections of the pop-up, one after the other, with
-    the toggles as checkboxes, the sub-tool buttons as operators and the icon-only buttons with their long text."""
-    items = []
-    for title, icon, rows in popup_sections(context, list_menu=True):
-        if items:
-            items.append(('sep',))
-        items.append(('label', title, icon))
-        items.extend(_list_items(rows))
-    items += [('sep',), ('label', 'Visibility', 'HIDE_OFF'), ('op', 'hairmesh.hide_selected', 'Hide Selected', 'HIDE_ON', {}),
-              ('op', 'hairmesh.hide_unselected', 'Hide Unselected', 'HIDE_ON', {}), ('op', 'hairmesh.reveal_hidden', 'Reveal Hidden', 'HIDE_OFF', {})]
+    """Object > HairMesh (lot 1.2a, the owner's decision): actions only — the sub-tools; Convert, Confirm, Cancel, Live
+    and Baked; Hide Selected, Hide Unselected and Reveal Hidden; the HairMesh Menu (D) and the HairMesh Outliner (O).
+    No sliders, sheets nor values: they stay in the D and the N panel (every action of the sheets is there). Dimmed when
+    it would do nothing now, as in the D (tests/test_blender_object_menu.py)."""
+    from .props import ready_subtools
+    items = [('op', 'hairmesh.set_subtool', t[1], t[3], {'subtool': t[0], 'activate': True}) for t in ready_subtools()]
+    _root, P, _sel = select.current(context)
+    if P is not None:
+        c = convert_items(P)
+        items += [('sep',), c['convert'], c['confirm'], c['cancel'], c['live'], c['baked']]
+    else:                                                           # (no project in the scene: dimmed, never gone; their tooltips say why)
+        items += [('sep',), *(dim_op(act(k), False) for k in ('convert', 'confirm', 'cancel_conv', 'view_live', 'view_baked'))]
+    items += [('sep',), ('op', 'hairmesh.hide_selected', 'Hide Selected', 'HIDE_ON', {}), ('op', 'hairmesh.hide_unselected', 'Hide Unselected', 'HIDE_ON', {}),
+              ('op', 'hairmesh.reveal_hidden', 'Reveal Hidden', 'HIDE_OFF', {}), ('sep',), MENU_OP, OUTLINER_OP]
     return items
 
 
@@ -2177,8 +2666,8 @@ def _list_items(rows):
     items = []
     for row in rows:
         for it in row:
-            if it[0] == 'indent' or (it[0] == 'op' and it[1] == 'hairmesh.outliner_expand'):
-                continue                                            # (the tree's indentation and arrows: the pop-up's)
+            if it[0] in ('indent', 'gap') or (it[0] == 'op' and it[1] == 'hairmesh.outliner_expand') or is_slot(it):
+                continue                                            # (the tree's indentation and arrows, the space between two rows: the pop-up's)
             if it[0] == 'row':
                 items.extend(_list_items([it[1]]))
                 continue
@@ -2194,6 +2683,9 @@ def _list_items(rows):
                 continue
             if it[0] == 'block':
                 items.append(('label', it[2], it[3]))
+                chk = block_check(it)
+                if chk:
+                    items.append(('prop', chk[1], it[2], *chk[4:5]))   # (the checkbox of its header, named as the block; dimmed as in the pop-up)
                 if len(it) > 6 and it[6]:
                     items.append(named(why_item(it[6])))             # (the same tooltip, on a row of its own)
                 items.extend(_list_items(it[4]))
@@ -2216,8 +2708,14 @@ def draw_item(layout, hm, item, width=None):
         _k, idname, txt, icon, op_props = item[:5]                  # (not `props` nor `text`: the module and the function, needed below)
         opts = item[5] if len(item) > 5 else {}
         lay = layout
-        if not opts.get('active', True):
-            lay = layout.row(align=True); lay.active = False         # dimmed, still a button (a group included through a ticked one; part 1 of the lot ux7: an action that would change nothing now)
+        if idname == 'hairmesh.why':
+            # the "i" of a row, or its empty place: no part of the family beside it. A layout that is not aligned
+            # leaves the aligned group around it, so the last button of the family (the Z of X Y Z) keeps its round
+            # end; the same widget with a reason and without one, so the row keeps its widths in both states
+            lay = layout.row(align=False); lay.active = opts.get('active', True); lay.enabled = opts.get('enabled', True)
+        elif 'active' in opts or 'enabled' in opts:                 # (lot 1.2a: what can be dimmed has its row in both states; dim_op adds `active` only when dimmed)
+            lay = layout.row(align=True); lay.active = opts.get('active', True)   # dimmed, still a button (a group included through a ticked one; part 1 of the lot ux7: an action that would change nothing now)
+            lay.enabled = opts.get('enabled', True)                 # (lot 1.2a: the empty place of an "i", WHY_SLOT; an "i" that can be one carries enabled=True: the same row in both states)
             lay.alignment = getattr(layout, 'alignment', 'EXPAND')   # (in a left-aligned column the button keeps its text's width)
         op = lay.operator(idname, text=txt, emboss=opts.get('emboss', True), depress=opts.get('depress', False), **icons.icon_kw(icon))
         for k, v in op_props.items():
@@ -2229,7 +2727,7 @@ def draw_item(layout, hm, item, width=None):
         lay = layout
         opts = item[3] if len(item) > 3 else {}
         reset = opts.get('modifier_reset')
-        if reset or not (opts.get('active', True) and opts.get('enabled', True)):
+        if reset or 'active' in opts or 'enabled' in opts:                   # (lot 1.2a: a control that can be dimmed has its row in both states)
             lay = layout.row(align=True); lay.alignment = layout.alignment
             lay.active = opts.get('active', True)                   # dimmed, still editable (a slider that changes nothing now)
             lay.enabled = opts.get('enabled', True)                 # locked (a group colour covered by a parent's)
@@ -2272,12 +2770,14 @@ def draw_item(layout, hm, item, width=None):
             lay.alignment = getattr(layout, 'alignment', 'EXPAND')
         lay.menu(item[1], text=item[2], **icons.icon_kw(item[3]))
     elif kind == 'label':
-        if width is not None and item[1] and fit.label_need(item[1], item[2] not in (None, 'NONE')) > width:
+        if width is not None and label_wraps(item, width):
             draw_item(layout.column(align=True), hm, text(item[1], item[2]), width)   # never cut with "…": wrapped (part 2b of the lot ux7)
         else:
             layout.label(text=item[1], **icons.icon_kw(item[2]))
     elif kind == 'sep':
         layout.separator()
+    elif kind == 'gap':
+        layout.separator(factor=GAP_FACTOR)
     elif kind == 'row':
         r = layout.row(align=True)
         for sub in item[1]:
@@ -2296,9 +2796,21 @@ def draw_item(layout, hm, item, width=None):
     elif kind == 'block':
         _k, key, title, icon, rows, default = item[:6]
         opened = block_open(bpy.context, key, default)
+        arrow = 'DISCLOSURE_TRI_DOWN' if opened else 'DISCLOSURE_TRI_RIGHT'
         hdr = layout.row(align=True)
         left = hdr.row(align=True); left.alignment = 'LEFT'         # (G9: the title beside its arrow, never centred away from it)
-        op = left.operator(HAIRMESH_OT_toggle_block.bl_idname, text=title, icon='DISCLOSURE_TRI_DOWN' if opened else 'DISCLOSURE_TRI_RIGHT', emboss=False)
+        chk = block_check(item)
+        if chk:                                                     # the switch of the block: arrow, checkbox, title, as the header of a Blender panel (open or closed)
+            op = left.operator(HAIRMESH_OT_toggle_block.bl_idname, text='', icon=arrow, emboss=False)
+            op.key = key; op.default = default
+            copts = chk[4] if len(chk) > 4 else {}
+            slot = left.row(align=True)
+            slot.active = copts.get('active', True)                 # dimmed, still editable (as a 'toggle' item)
+            slot.enabled = copts.get('enabled', True)
+            slot.prop(props.data_of(bpy.context, chk[1], hm), chk[1], text='')   # (a plain checkbox: the title beside it is its name, and a click on the title opens / closes)
+            op = left.operator(HAIRMESH_OT_toggle_block.bl_idname, text=title, emboss=False)
+        else:
+            op = left.operator(HAIRMESH_OT_toggle_block.bl_idname, text=title, icon=arrow, emboss=False)
         op.key = key; op.default = default
         if len(item) > 6 and item[6]:
             right = hdr.row(align=True); right.alignment = 'RIGHT'
@@ -2311,24 +2823,43 @@ def cols(*columns):
     """a row of columns of fixed widths (part 2 / 3 of the lot ux7): ((units, [items]), ...) — None for the column
     that takes the rest — drawn with splits, so the columns of every such row line up whatever their texts (a row
     shares its width in proportion to its items' texts: the columns of rows with longer names would move)"""
+    if sum(1 for c in columns if not c[0] and not is_apart(c)) > 1:                     # (two would each be given the whole rest: drawn squeezed, and cols_fit would not see it)
+        raise ValueError('a row of columns has one free column at most')
     return ('cols', list(columns))
 
 
 def draw_cols(layout, hm, columns, width):
-    fixed = sum(c[0] for c in columns if c[0])
-    rest = max(0.5, width - fixed)
-    widths = [c[0] if c[0] else rest for c in columns]
-    for column, w, target in zip(columns, widths, fit.split_cols(layout, widths)):
+    """the columns of a 'cols' row at their widths (cols_widths; drawn anyway where the row does not fit: a box, a
+    list): the columns between two APART marks are a family, joined; across a mark they stay apart"""
+    widths = cols_widths(columns, width)
+    if widths is None:
+        fixed = sum(c[0] for c in columns if c[0] and not is_apart(c))
+        widths = [0.0 if is_apart(c) else c[0] if c[0] else max(0.5, width - fixed) for c in columns]
+    runs = [[]]
+    for i, c in enumerate(columns):
+        if is_apart(c):
+            runs.append([])
+        else:
+            runs[len(runs) - 1].append((i, c[0] or None))
+    targets = fit.split_exact(layout, runs, width)
+    for i, (column, w) in enumerate(zip(columns, widths)):
+        if is_apart(column):
+            continue
+        target = targets[i]
         its = column[1]
         opts = column[2] if len(column) > 2 else {}
         if opts.get('align'):
             target.alignment = opts['align']                       # (a tree's text: left, as the outliner's names)
         if not its:
             target.label(text='')
+        elif len(its) == 1 and its[0][0] in ('op', 'toggle') and not its[0][2] and column[0]:
+            target.scale_x = column[0] + fit.SPLIT_SLACK            # (a button with no text keeps one unit whatever its column: wider, it left a gap and was not joined to its family)
         ests = [item_est(bpy.context, it, hm) for it in its]
         tot = sum(ests) or 1.0
         for it, e in zip(its, ests):
-            draw_item(target, hm, it, w * e / tot)
+            # a paragraph's lines one under the other: in a column of their own (the split's row laid them side by side);
+            # a paragraph anywhere else is drawn as before
+            draw_item(target.column(align=True) if it[0] == 'text' and target is not None else target, hm, it, w * e / tot)
 
 
 def clipped(context, rows, width=ROOM, hm=None):
@@ -2338,15 +2869,13 @@ def clipped(context, rows, width=ROOM, hm=None):
     out = []
 
     def check(it, w):
-        if it[0] in ('text', 'indent', 'sep', 'empty', 'label', 'list'):
+        if it[0] in ('text', 'indent', 'sep', 'empty', 'gap', 'label', 'list'):
             return                                                  # (paragraphs and labels wrap)
         if it[0] == 'cols':
             if not cols_fit(context, it[1], w, hm):
                 out.extend(clipped(context, cols_items(it[1]), w, hm))
                 return
-            fixed = sum(c[0] for c in it[1] if c[0])
-            for u, its, *_o in it[1]:
-                cw = u if u else max(0.5, w - fixed)
+            for (_u, its, *_o), cw in zip(it[1], cols_widths(it[1], w)):
                 ests = [item_est(context, x, hm) for x in its]
                 tot = sum(ests) or 1.0
                 for x, e in zip(its, ests):
@@ -2361,7 +2890,7 @@ def clipped(context, rows, width=ROOM, hm=None):
             out.append((it, round(need, 2), round(w, 2)))
 
     for row in rows:
-        if not row:
+        if not row or row[0][0] == 'gap':
             continue
         if row[0][0] in ('block', 'text', 'cols', 'list'):
             check(row[0], width)
@@ -2381,6 +2910,42 @@ def clipped(context, rows, width=ROOM, hm=None):
     return out
 
 
+def is_button(item):
+    """an item drawn as a button (a framed operator, a menu, a toggle, a sub-tool, an enum's options side by side): not
+    a field, a checkbox, a label, nor the flat "i" of a row"""
+    k = item[0]
+    if k == 'op':
+        return (item[5] if len(item) > 5 else {}).get('emboss', True)
+    if k == 'prop':
+        return bool((item[3] if len(item) > 3 else {}).get('expand'))
+    return k in ('toggle', 'menu', 'subtool')
+
+
+def row_family(row):
+    """what a row of a sheet is, for the space between rows: 'gap', 'block' (a block's header and box), 'list',
+    'fields' (a row with a field or a checkbox: a button at its end — an eyedropper, a Pick, a Rebuild — is part of it;
+    a row of text) or 'buttons' (buttons alone, with their name or a label)"""
+    head = row[0]
+    if head[0] in ('gap', 'block', 'list'):
+        return head[0]
+    items = flat_items([row])
+    if any(it[0] == 'prop' and not is_button(it) for it in items):
+        return 'fields'
+    return 'buttons' if any(is_button(it) for it in items) else 'fields'
+
+
+def needs_gap(above, below):
+    """the standard space between two neighbour rows (lot 1.2c, item 9.1, the owner's rule): a row of buttons never
+    touches the row above or under it — a row of fields, a block's header, another row of buttons —, each keeps its
+    corners whole; a block is apart from the controls on either side (the owner's call on the captures of lot 4.9).
+    Fields under fields, and a block under a block, stay joined"""
+    if 'gap' in (above, below):
+        return False
+    if 'buttons' in (above, below):
+        return True
+    return (above == 'block') != (below == 'block')
+
+
 def draw_rows(layout, hm, rows, width=ROOM, align=True):
     """rows of items, each row its items side by side (the sub-tool row taller, as the shape buttons of BoxCutter's
     helper; rows of buttons a little taller than sliders). `width`: the units the rows get — a paragraph wraps by it,
@@ -2388,10 +2953,24 @@ def draw_rows(layout, hm, rows, width=ROOM, align=True):
     never "…"; the sheets are laid out so this does not happen in the pop-up, a narrow N panel stacks)."""
     col = layout.column(align=align)
     ctx = bpy.context
+    prev = None
     for row in rows:
         if not row:
             continue
         head = row[0]
+        # (the owner's call on the captures: a button or a slider right above the header of a block, or right under it,
+        # was joined to it: no space, and its corners on that side square — "Unite Locks" over "Shape", the brush's
+        # Hardness over "Selection". Lot 1.2c, item 9.1: a row of buttons apart from any neighbour, both ways: needs_gap)
+        plain = head[0] not in ('gap', 'block', 'list', 'text', 'cols')
+        stack = plain and not row_fits(ctx, row, width, hm)
+        inner = [r for r in (stacked_action(ctx, c, width, hm) for c in cols_items(head[1])) if r] if head[0] == 'cols' and not cols_fit(ctx, head[1], width, hm) else None
+        kind = row_family(row)
+        if prev is not None and not stack and inner is None and needs_gap(prev, kind):
+            col.separator(factor=GAP_FACTOR)
+        before, prev = prev, kind
+        if head[0] == 'gap':
+            col.separator(factor=GAP_FACTOR)                        # (two families of controls: space between them, never a box in a box)
+            continue
         if head[0] == 'block':
             draw_item(col.column(align=True), hm, head, width)      # a block: its header, then its rows in a box
             continue
@@ -2400,8 +2979,11 @@ def draw_rows(layout, hm, rows, width=ROOM, align=True):
             ul, lines, active = head[3] if len(head) > 3 else ('HAIRMESH_UL_conversion', 'rows', 'hairmesh_conv_active')
             col.template_list(ul, '', hm, lines, ctx.window_manager, active, rows=head[1], maxrows=head[1], sort_lock=True)
             continue
-        if head[0] == 'cols' and not cols_fit(ctx, head[1], width, hm):
-            draw_rows(col, hm, cols_items(head[1]), width, align)    # (a narrow panel: one item per row)
+        if inner is not None:                                       # (a narrow panel: one item per row, apart from the rows around as its items are from each other)
+            if inner and before is not None and needs_gap(before, row_family(inner[0])):
+                col.separator(factor=GAP_FACTOR)
+            draw_rows(col, hm, inner, width, align)
+            prev = row_family(inner[-1]) if inner else before
             continue
         if head[0] in ('text', 'cols'):
             r = col.row(align=True) if head[0] == 'cols' else col.column(align=True)
@@ -2409,11 +2991,19 @@ def draw_rows(layout, hm, rows, width=ROOM, align=True):
                 r.scale_y = 1.15
             draw_item(r, hm, head, width)
             continue
-        stack = not row_fits(ctx, row, width, hm)
+        prev_part = before if stack else None
         for part in ([[stacked_form(ctx, it, width, hm)] for it in row if it[0] != 'sep'] if stack else [row]):
-            if stack and too_wide_alone(ctx, part[0], width, hm):
-                draw_item(col.column(align=True), hm, text(item_text(part[0]), 'NONE'), width)   # its name as a paragraph, the control without text under it
-                part = [without_text(part[0])]
+            if stack:                                               # (a narrow panel, one item per row: each one apart from a neighbour of another family, as the rows are)
+                if too_wide_alone(ctx, part[0], width, hm):
+                    if prev_part is not None and needs_gap(prev_part, 'fields'):
+                        col.separator(factor=GAP_FACTOR)
+                    draw_item(col.column(align=True), hm, text(item_text(part[0]), 'NONE'), width)   # its name as a paragraph, the control without text under it
+                    part = [without_text(part[0])]
+                    prev_part = 'fields'
+                fam = row_family(part)
+                if prev_part is not None and needs_gap(prev_part, fam):
+                    col.separator(factor=GAP_FACTOR)
+                prev = prev_part = fam
             r = col.row(align=True)
             if part[0][0] == 'subtool':
                 r.scale_y = 1.4
@@ -2529,7 +3119,7 @@ class HAIRMESH_MT_subtools(bpy.types.Menu):
 
 
 class HAIRMESH_MT_menu(bpy.types.Menu):
-    """List everything the tool does (Object > HairMesh): the tabs of the HairMesh Menu pop-up"""
+    """Show the HairMesh actions: the sub-tools, Convert, Confirm, Cancel, Live and Baked, Visibility, the HairMesh Menu and the HairMesh Outliner"""
     bl_idname = 'HAIRMESH_MT_menu'
     bl_label = 'HairMesh Menu'
 
@@ -2555,7 +3145,10 @@ class HAIRMESH_MT_walls(bpy.types.Menu):
 
     def draw(self, context):
         hm = context.scene.hairmesh
-        for item in ops_walls.walls_menu_items(context):
+        from . import ops_rib
+        items = list(ops_walls.walls_menu_items(context))
+        rib = ops_rib.menu_items(context)                           # (1.1f: Convert and Plain Curve of the flat lock)
+        for item in (rib[1:] if not items else items + rib):
             draw_item(self.layout, hm, item)
 
 
@@ -2639,13 +3232,16 @@ class HAIRMESH_MT_move_to_group(bpy.types.Menu):
 
 
 def menu_func_object(self, context):
-    """Object > HairMesh: the HairMesh Menu as a submenu (Blender filters it with the workspace's owner list)."""
+    """Object > HairMesh: the actions as a submenu (menu_items; Blender filters it with the workspace's owner list)."""
     self.layout.separator()
     self.layout.menu(HAIRMESH_MT_menu.bl_idname, text='HairMesh', **icons.icon_kw(LOGO))
 
 
-_CLASSES = (HAIRMESH_MT_more_tools, HAIRMESH_OT_toggle_tool, HAIRMESH_OT_set_subtool, HAIRMESH_OT_toggle_block, HAIRMESH_OT_undo_step, HAIRMESH_OT_reset_modifier_default, HAIRMESH_OT_why, HAIRMESH_UL_conversion, HAIRMESH_OT_expand_all, HAIRMESH_OT_how_to, *SUBTOOL_KEY_OPS, HAIRMESH_OT_open_modifiers, HAIRMESH_MT_walls, HAIRMESH_MT_gizmo, HAIRMESH_MT_group, HAIRMESH_MT_conversion,
+_CLASSES = (HAIRMESH_MT_more_tools, HAIRMESH_OT_toggle_tool, HAIRMESH_OT_drop_own_selection, HAIRMESH_OT_set_subtool, HAIRMESH_OT_toggle_block, HAIRMESH_OT_undo_step, HAIRMESH_OT_reset_modifier_default, HAIRMESH_OT_why, HAIRMESH_UL_conversion, HAIRMESH_OT_expand_all, HAIRMESH_OT_how_to, *SUBTOOL_KEY_OPS, HAIRMESH_OT_open_modifiers, HAIRMESH_MT_walls, HAIRMESH_MT_gizmo, HAIRMESH_MT_group, HAIRMESH_MT_conversion,
             HAIRMESH_MT_move_to_group, HAIRMESH_MT_menu, HAIRMESH_MT_pie, HAIRMESH_MT_subtools, HAIRMESH_PT_popup)
+
+
+_forget_seen = bpy.app.handlers.persistent(forget_seen)
 
 
 def register():
@@ -2656,10 +3252,22 @@ def register():
     hops = any(getattr(t, 'idname', None) == 'Hops' for t in tools._tools['OBJECT'])   # (register_tool prints a warning when `after` finds nothing)
     bpy.utils.register_tool(HAIRMESH_WT_tool, after={'Hops'} if hops else None, separator=True)   # below HardOps when it is installed, else at the end
     bpy.types.UI_MT_button_context_menu.append(_modifier_reset_menu)
+    h = bpy.app.handlers
+    for lst in (h.undo_post, h.redo_post, h.load_post):
+        if _forget_seen not in lst:
+            lst.append(_forget_seen)
 
 
 def unregister():
     bpy.types.UI_MT_button_context_menu.remove(_modifier_reset_menu)
+    h = bpy.app.handlers
+    for lst in (h.undo_post, h.redo_post, h.load_post):
+        if _forget_seen in lst:
+            lst.remove(_forget_seen)
+    _seen_on.clear()
+    if bpy.app.timers.is_registered(_drop_later):                   # (persistent: it would outlive the add-on)
+        bpy.app.timers.unregister(_drop_later)
+    _drop_queued.clear()
     bpy.utils.unregister_tool(HAIRMESH_WT_tool)
     for cls in reversed(_CLASSES):
         bpy.utils.unregister_class(cls)

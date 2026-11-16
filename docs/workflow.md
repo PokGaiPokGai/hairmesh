@@ -66,7 +66,7 @@ Press **D** and open the **Conversion** tab.
 
 1. **Tick** the groups to convert in the list. **Tick Top Groups** makes one mesh per top group; **Tick Every Group**
    makes one mesh per group; **Uncheck All** clears the ticks. A new group starts ticked.
-2. Set the sliders: **Loop Step**, **Deviation**, **Fix Sharp Angles**, **Loops Horiz ↔ Perp**, **Tips**, **Relax**,
+2. Set the sliders: **Loop Step**, **Deviation**, **Fix Sharp Angles**, **Loop Direction**, **Tips**, **Relax**,
    **Merge Shared Trunks**. They edit the ticked groups. The line above them says what Convert makes and which groups
    the sliders edit.
 3. Click **Convert**. The new meshes appear in orange. This is a preview: change the sliders and it follows. Press
@@ -149,11 +149,31 @@ A crown builds the hair around the whorl and the parting. Press **5** for the Cr
 With a crown selected, the Shift+RMB pie selects its **Parting Line**, **Lower Connector** or **Crown Curves**, adds a
 **+ Crown Curve**, switches symmetry, and sets **Rings** (0 takes the value from the loop step).
 
-## Symmetry and duplication
+## Symmetric hair
 
-**Symmetry of a group.** Select a group and open its **Symmetry** block. Turn on **Symmetry** and pick the **Axis**.
-The group is mirrored on Convert. **Apply Symmetry** turns the mirrored copy into real curves and walls in a new group
-named "<group> mirror".
+Model one side and let the group mirror it. The mirror plane goes through the head center.
+
+1. **Turn on the Symmetry.** Select the group, press **D**, and in the **Selection** tab open the group's **Symmetry**
+   block. Tick the box in its header and pick the **Axis**. Groups inside this group are mirrored too.
+2. **Watch the mirror.** The mirrored half shows live while you edit: its curves, guides, walls and profile tubes, in
+   the same colors. It is only a view: it cannot be clicked or selected, and it follows every edit, Ctrl+Z and
+   Ctrl+Shift+Z. Untick the box and it goes away.
+3. **Put the center anchors on the plane.** Anchors that should meet their mirror (the roots at the parting, the
+   middle of a bang) must lie exactly on the plane. Select them, press **Shift+RMB** and choose **Weld / Split /
+   Curves** > **Snap to Mirror Plane**. Only the coordinate along the axis changes. The same action is in the
+   **Weld / Split / Curves** block of the anchors' sheet.
+4. **Convert, then Confirm.** The group's mesh has both halves. Like the original app, Convert does not weld them:
+   the vertices on the plane are doubled. A group converted inside a group above it (for example after **Tick Top
+   Groups**) is mirrored in the mesh by the Symmetry of that group; the **i** of the Symmetry block says so.
+5. **Weld the seam.** Select the confirmed mesh, press **Tab** for Edit Mode, select all (**A**), and use Blender's
+   **Mesh > Clean Up > Merge by Distance**. The snapped anchors make the two halves meet exactly, so a small distance
+   is enough.
+
+**Apply Symmetry** (same block) turns the mirrored half into real curves and walls now, in a new group named
+"<group> mirror", and turns the Symmetry off. Anchors on the plane stay shared between both halves; an anchor off the
+plane becomes two, one on each side.
+
+## Duplication
 
 **Duplicate.** **Shift+D** duplicates the selected curves, walls and groups. Duplicate is also in the **Transform**
 block of the sheets.
@@ -176,7 +196,9 @@ the root, an X in the middle.
 
 ## Modifiers
 
-Press **6** (or **Modifiers** in the Q pie) to open the HairMesh Menu on its **Modifiers** tab. It has three pages.
+Press **6** (or **Modifiers** in the Q pie) to open the HairMesh Menu on its **Modifiers** tab.
+For a persistent panel with Blender's undo and redo, open **N > HairMesh > Modifiers** below **Outliner**.
+Both panels have the same three pages.
 
 ### Profile: sweep a shape along a curve
 
@@ -200,8 +222,11 @@ The modifier's controls include:
 - **Copy Modifier** / **Paste Modifier**;
 - **Convert to Curves & Walls**, which turns it into ordinary curves and walls.
 
-On the Profile page, the icons next to the preset menu open the profile editor (**Edit Profile**), **Save Preset...**
-and **Delete Preset**. Saved presets live in the add-on's preferences.
+On the Profile page, the icons next to the preset menu open the profile editor (**Edit Profile**), save the profile as
+a preset of your own (**Save Preset...**, the new-preset icon; it does not apply anything) and **Delete Preset**. Saved
+presets live in the add-on's preferences. The check mark, **Apply**, sweeps the page's profile along the selected
+curves: each gets a Profile modifier, and only then does its sheet show its own **Start**, **Middle** and **End**
+profiles. Until a modifier is selected, a line on the page reminds you: "Apply, then edit Start, Middle, End".
 
 ### Extra: mask, thickness, twist, noise, curls
 
@@ -242,8 +267,8 @@ groups and the head. The scale is automatic by default.
 To bring the hair of another `.hairmesh` into the project you already have, use **File > Import > HairMesh: Migrate
 Hair (.hairmesh)**, or **Migrate Hair from .hairmesh...** in the Project tab.
 
-Want an example? Download the example file from the author's page, <https://boosty.to/catarackta>, and import it. It
-does not ship with the add-on.
+Want an example? See [Try the example project](getting-started.md#try-the-example-project). It does not ship with the
+add-on.
 
 ## The project lives in the .blend
 

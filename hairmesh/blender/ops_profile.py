@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Riel
 """Step 4.6a (docs/fase-4-plano.md): the Profile page of the D's Modifiers tab (modifierPanel 6915-6973: the preset, the
 user's own presets — in the add-on preferences, not in localStorage —, Save / Delete preset, Apply) and the sheet of a
-selected Profile modifier (tubeProps 7143: radius and rotation at the start, middle and end, "= Start profile" /
+selected Profile modifier (tubeProps 10493: radius and rotation at the start, middle and end, "= Start profile" /
 "= Middle profile", Collapse the tip, Tip length, Convert to curves & walls, Auto radius, Copy / Paste modifier).
 The modifier's surface shows in its group's live object (D4.5: live.tube_previews). The profile editor (D4.6) is
 step 4.6b: until then the panel's profile is its preset's.
@@ -15,13 +15,20 @@ from bpy.types import PropertyGroup
 from ..core import curves as CM, edit, groups as G, modifier as MOD, tube as TB
 from . import deferred, live, owner, prefs, select, session
 from .coords import f32, field_same
+from .props import add_unit_twins, measure
 
-CLIP = [None]                                                       # modClip (6735): the copied modifier, for the session
+CLIP = [None]                                                       # modClip (10077): the copied modifier, for the session
 EDITED = '__edited__'                                               # the preset menu's "— edited —" (the panel's profile changed by hand: 4.6b; an empty identifier is a separator)
 APPLY_TIP = '\n'.join(('Draw a curve (2), select it, press Apply.',
                        'The radius, rotation and tip are on its sheet.',
                        'Edit the curve: the surface follows.',
                        'Convert to Curves & Walls on its sheet: make curves and walls.'))              # (6972)
+
+
+SAVE_ICON = 'PRESET_NEW'                                            # (lot 1.0.2, item 2: Blender's new-preset icon, not the + an Apply was taken for)
+SAVE_TEXT = ''                                                      # (icon only, as Blender's own preset row and item 8: a label made Save the row's widest button)
+APPLY_ICON = 'CHECKMARK'
+APPLY_FIRST = 'Apply, then edit Start, Middle, End'                  # (the three profiles are the modifier's, on its sheet after Apply)
 
 
 def _poll(context):
@@ -77,7 +84,7 @@ class HairMeshProfileProps(PropertyGroup):
 
 
 def panel_profile(context):
-    """modProfile (6371): the panel's profile — edited in the profile editor (4.6b: the preset menu then says
+    """modProfile (9593): the panel's profile — edited in the profile editor (4.6b: the preset menu then says
     "— Edited —"), else its preset's points, else Quad"""
     import json
     pp = context.scene.hairmesh_profile
@@ -142,16 +149,16 @@ def _r_max(self, context=None):
     if t is None:
         return 100.0
     ref = t.p.get('rRef') or max(t.p.get('r0') or 0, t.p.get('r1') or 0, t.p.get('r2') or 0) or 1.0
-    return max(8 * ref, 1.05 * max(t.p.get('r0') or 0, t.p.get('r1') or 0, t.p.get('r2') or 0))   # (rmax, 7154)
+    return max(8 * ref, 1.05 * max(t.p.get('r0') or 0, t.p.get('r1') or 0, t.p.get('r2') or 0))   # (rmax, 10504)
 
 
 def _radius_prop(key, description):
-    return FloatProperty(name='Radius', description=description, default=_RESET_RADIUS, min=0.0, soft_max=1000.0,
+    return FloatProperty(name='Radius', description=description, default=_RESET_RADIUS, min=0.0, soft_max=1000.0, precision=2,
                          get=_get(key, 0.0, float), set=_set(key, f32))
 
 
 class HairMeshTubeProps(PropertyGroup):
-    """The sheet of a selected Profile modifier (tubeProps 7143): on the WindowManager, views on the model; the
+    """The sheet of a selected Profile modifier (tubeProps 10493): on the WindowManager, views on the model; the
     modifier's surface and the undo step follow when the slider stops (deferred.py)."""
     tube_r0: _radius_prop('r0', 'The radius at the start of the lock')
     tube_r1: _radius_prop('r1', 'The radius in the middle of the lock')
@@ -163,9 +170,10 @@ class HairMeshTubeProps(PropertyGroup):
     tube_tip_len: FloatProperty(name='Tip Length', description='Share of the length over which the tip narrows', default=0.25, min=0.02, max=0.8, step=1,
                                 get=_get('tipLen', 0.25, float), set=_set('tipLen', f32))
     tube_step: FloatProperty(name='Loop Step', description="This modifier's own loop step: the loops of its lock after Convert, and of its preview now. 0: its group's step (the lock gets it on Convert)",
-                             min=0.0, soft_max=10000.0, precision=3, get=_get('step', 0.0, float), set=lambda self, v: _set_step(v))
+                             min=0.0, soft_max=10000.0, precision=2, get=_get('step', 0.0, float), set=lambda self, v: _set_step(v))
 
 
+add_unit_twins(HairMeshTubeProps, 'tube_r0', 'tube_r1', 'tube_r2', 'tube_step')
 TUBE_ATTRS = frozenset(HairMeshTubeProps.__annotations__)
 PROFILE_ATTRS = frozenset(HairMeshProfileProps.__annotations__)
 
@@ -190,7 +198,7 @@ def _targets(context):
 
 
 class HAIRMESH_OT_apply_modifier(bpy.types.Operator):
-    """Sweep the panel's profile along the selected curve(s): a Profile modifier shaped on its sheet, then converted (a curve that has one gets the new profile, its settings kept)"""
+    """Sweep this profile along the selected curve(s): each gets a Profile modifier, whose sheet then has its own Start, Middle and End profiles to edit (a curve that has one gets the new profile, its settings kept)"""
     bl_idname = 'hairmesh.apply_modifier'
     bl_label = 'Apply'
     bl_options = {'REGISTER', 'UNDO'}
@@ -216,7 +224,7 @@ class HAIRMESH_OT_apply_modifier(bpy.types.Operator):
 
 
 class HAIRMESH_OT_save_profile_preset(bpy.types.Operator):
-    """Save the panel's profile as a preset (kept in the add-on preferences)"""
+    """Save this profile as a user preset, kept in the add-on preferences (it is not applied to any curve: Apply does that)"""
     bl_idname = 'hairmesh.save_profile_preset'
     bl_label = 'Save Preset'
     bl_options = {'REGISTER', 'INTERNAL'}
@@ -463,52 +471,86 @@ class HAIRMESH_OT_set_mod_tab(bpy.types.Operator):
 
 # ---------------- the D and the N: rows ----------------
 
+def page_widths(context):
+    """the widths of the three columns the two rows of pages share — Profile / Extra / Topology and, under Topology,
+    Cap / Fill / Density —: each as wide as the wider of its two texts, so the second row lines up under the first"""
+    from .ops_topology import TOPO_TABS
+    from .tool import item_need
+
+    def need(tab):
+        return item_need(context, ('op', 'hairmesh.set_mod_tab', tab[1], tab[3], {}))
+    return [max(need(a), need(b)) for a, b in zip(MOD_TABS, TOPO_TABS)]
+
+
+def pages_row(context, items):
+    """a row of pages: a family of modes, joined (G14), in the columns of page_widths, the rest of the row empty (G12)"""
+    from .tool import cols
+    return cols(*((w, [it]) for w, it in zip(page_widths(context), items)), (None, []))
+
+
 def mod_tab_row(context):
+    """Profile, Extra, Topology (6929): the pages"""
     t = context.scene.hairmesh_profile.mod_tab
-    return [('op', 'hairmesh.set_mod_tab', lab, icon, {'tab': k}, {'depress': t == k}) for k, lab, _d, icon, _n in MOD_TABS]   # (Profile, Extra, Topology: 6929)
+    return [pages_row(context, [('op', 'hairmesh.set_mod_tab', lab, icon, {'tab': k}, {'depress': t == k}) for k, lab, _d, icon, _n in MOD_TABS])]
 
 
 def profile_tab_rows(context, room, sheet=False):
     """the Profile tab (modifierPanel 6943-6973): the preset, Edit (the profile editor, 4.6b), Save / Delete preset,
     Apply — in a closed block while a modifier's sheet follows (the D within 18 rows); the tip (APPLY_TIP) is the "?" of
     the D's tab column (item 9 of the lot after 4.8: tool.how_to)"""
-    from .tool import block
+    from .tool import GAP, ICON_BTN, align_fields, block, field
     n = len(_targets(context))
     # (item 8 of the lot after 4.8, the owner's request: Edit, Save Preset and Delete Preset as icons on the preset's row,
-    # Blender's own preset row — the menu, +, − —, their names in the tooltips and in the list menu)
-    rows = [[('prop', 'mod_preset', 'Profile'), ('op', 'hairmesh.profile_editor', '', 'CURVE_BEZCIRCLE', {'target': 'PANEL'}, {'list_text': 'Edit Profile'}),
-             ('op', 'hairmesh.save_profile_preset', '', 'ADD', {}, {'list_text': 'Save Preset...'}),
-             ('op', 'hairmesh.delete_profile_preset', '', 'REMOVE', {}, {'list_text': 'Delete Preset'})],
-            [('op', 'hairmesh.apply_modifier', f'Apply to {n} Curves' if n > 1 else 'Apply', 'MOD_SCREW', {})]]
-    return [block('profile_apply', 'Apply a Profile', 'MOD_SCREW', rows, False)] if sheet else rows   # (block(): a row)
+    # Blender's own preset row — the menu, +, − —, their names in the tooltips and in the list menu. Lot 1.0.2, item 2:
+    # Save Preset taken for Apply — Save is Blender's new-preset icon, Apply a check mark, and
+    # before any modifier is selected a line says where Start, Middle and End come from. Lot 1.2b: the menu's name
+    # outside it, the icons joined to it as Blender's preset row, Apply at the width of its text)
+    icons = (('op', 'hairmesh.profile_editor', '', 'CURVE_BEZCIRCLE', {'target': 'PANEL'}, {'list_text': 'Edit Profile'}),
+             ('op', 'hairmesh.save_profile_preset', SAVE_TEXT, SAVE_ICON, {}, {'list_text': 'Save Preset...'}),
+             ('op', 'hairmesh.delete_profile_preset', '', 'REMOVE', {}, {'list_text': 'Delete Preset'}))
+    # (the owner's call on the capture: Apply under the three icons of the preset's row and as wide as the three
+    # together, ending where they end; wider only when its text asks for more, "Apply to N Curves")
+    from . import fit
+    from .tool import cols, item_need
+    apply_ = ('op', 'hairmesh.apply_modifier', f'Apply to {n} Curves' if n > 1 else 'Apply', APPLY_ICON, {})
+    under = len(icons) * ICON_BTN + (len(icons) - 1) * (fit.SPLIT_SPACE + fit.SPLIT_SLACK)
+    rows = [[field('Profile', ('prop', 'mod_preset', ''), *((ICON_BTN, [it]) for it in icons))], [GAP],
+            [cols((None, []), (max(under, item_need(context, apply_)), [apply_]))]]
+    if not sheet:
+        rows.append([('label', APPLY_FIRST, 'INFO')])
+    return align_fields([block('profile_apply', 'Apply a Profile', APPLY_ICON, rows, False)] if sheet else rows)   # (block(): a row)
 
 
 def tube_rows(context, P, t, room):
-    """the sheet of a Profile modifier (tubeProps 7143): its curve, the three parts (radius, rotation; the profile
+    """the sheet of a Profile modifier (tubeProps 10493): its curve, the three parts (radius, rotation; the profile
     editor is 4.6b), Collapse the tip and its length, Convert, Auto radius, Copy / Paste"""
-    from .tool import block, group_label, label_and, why_item
+    from .props import measure
+    from .tool import GAP, align_fields, block, buttons, field, group_label, why_item
     c = P.items.get(t.src)
-    rows = [[('label', f'{t.name} (on {c.name if c else "a deleted curve"})', 'MOD_SCREW')],
-            *label_and(group_label(P, t), ('op', 'hairmesh.delete_tube', 'Delete Modifier', 'X', {}), room)]
+    from .tool import named_on
+    rows = [[('label', named_on(t.name, c.name if c else 'a deleted curve'), 'MOD_SCREW')],
+            [buttons(context, group_label(P, t), ('op', 'hairmesh.delete_tube', 'Delete Modifier', 'X', {}))]]
     for k, name in enumerate(('Start', 'Middle', 'End')):
-        inner = [[('prop', f'tube_r{k}', 'Radius')], [('prop', f'tube_rot{k}', 'Rotation')]]
+        inner = [[field('Radius', ('prop', measure(P, f'tube_r{k}'), ''))], [field('Rotation', ('prop', f'tube_rot{k}', ''))]]
         if k > 0:
-            inner.append([('op', 'hairmesh.tube_same_profile', f'= {"Start" if k == 1 else "Middle"} Profile', 'LINKED', {'k': k})])
+            inner += [[GAP], [buttons(context, ('op', 'hairmesh.tube_same_profile', f'= {"Start" if k == 1 else "Middle"} Profile', 'LINKED', {'k': k}))]]
         rows.append(block(f'tube_part_{k}', name, 'DOT', inner, k == 0))
     own = t.p.get('step')
     inh = TB.tubeStep(P, TB_inherit(t)) if not own else None
-    rows.append([('prop', 'tube_step', 'Loop Step'),                 # (lot 4.7b item 4, ours: the loops it will have; the preview shows them)
-                 why_item(f"Its own: only this modifier's lock (a group of its own on Convert). 0 inherits {_inherit_from(P, t)}." if own
-                          else f'Inherits {_inherit_from(P, t)}: {inh:.4g}. The preview shows the loops Convert will make.')])
-    rows.append([('prop', 'tube_collapse', 'Collapse the Tip')])
+    why = (f"Its own: only this modifier's lock (a group of its own on Convert). 0 inherits {_inherit_from(P, t)}." if own
+           else f'Inherits {_inherit_from(P, t)}: {inh:.4g}. The preview shows the loops Convert will make.')
+    rows += [[GAP], [field('Loop Step', ('prop', measure(P, 'tube_step'), ''), (1.0, [why_item(why)]))],   # (lot 4.7b item 4, ours: the loops it will have; the preview shows them)
+             [('prop', 'tube_collapse', 'Collapse the Tip')]]
     if t.p.get('collapse'):
-        rows.append([('prop', 'tube_tip_len', 'Tip Length')])
-    rows += [[('op', 'hairmesh.convert_tube', 'Convert to Curves & Walls', 'OUTLINER_OB_SURFACE', {}),   # (item 8 of the lot: the rest as icons, their names in the tooltips and the list menu)
-              ('op', 'hairmesh.profile_editor', '', 'CURVE_BEZCIRCLE', {'target': 'TUBE'}, {'list_text': 'Edit Profiles'}),
-              ('op', 'hairmesh.tube_auto_radius', '', 'FULLSCREEN_ENTER', {}, {'list_text': 'Auto Radius'}),
-              ('op', 'hairmesh.copy_modifier', '', 'COPYDOWN', {}, {'list_text': 'Copy Modifier'}),
-              ('op', 'hairmesh.paste_modifier', '', 'PASTEDOWN', {}, {'list_text': 'Paste Modifier'})]]
-    return rows
+        rows.append([field('Tip Length', ('prop', 'tube_tip_len', ''))])
+    # (item 8 of the lot: the rest as icons, their names in the tooltips and the list menu; lot 1.2b: Convert at the
+    # width of its text, the icons apart from it, Copy and Paste a family)
+    rows += [[GAP], [buttons(context, ('op', 'hairmesh.convert_tube', 'Convert to Curves & Walls', 'OUTLINER_OB_SURFACE', {}),
+                             ('op', 'hairmesh.profile_editor', '', 'CURVE_BEZCIRCLE', {'target': 'TUBE'}, {'list_text': 'Edit Profiles'}),
+                             ('op', 'hairmesh.tube_auto_radius', '', 'FULLSCREEN_ENTER', {}, {'list_text': 'Auto Radius'}),
+                             [('op', 'hairmesh.copy_modifier', '', 'COPYDOWN', {}, {'list_text': 'Copy Modifier'}),
+                              ('op', 'hairmesh.paste_modifier', '', 'PASTEDOWN', {}, {'list_text': 'Paste Modifier'})])]]
+    return align_fields(rows)
 
 
 class _NoStep:
@@ -533,7 +575,7 @@ def tube_pie_items(context, P, t):
     from .tool import MENU_OP, pie_box
     return [('op', 'hairmesh.select', 'Its Curve', 'CURVE_DATA', {'curve': t.src}), ('op', 'hairmesh.convert_tube', 'Convert to Curves & Walls', 'OUTLINER_OB_SURFACE', {}),
             ('op', 'hairmesh.delete_tube', 'Delete Modifier', 'X', {}),
-            pie_box(('prop', 'tube_r0', 'Start Radius'), ('prop', 'tube_r1', 'Middle Radius'), ('prop', 'tube_r2', 'End Radius')),
+            pie_box(('prop', measure(P, 'tube_r0'), 'Start Radius'), ('prop', measure(P, 'tube_r1'), 'Middle Radius'), ('prop', measure(P, 'tube_r2'), 'End Radius')),
             ('op', 'hairmesh.profile_editor', 'Edit Profiles', 'CURVE_BEZCIRCLE', {'target': 'TUBE'}), MENU_OP,
             ('op', 'hairmesh.copy_modifier', 'Copy Modifier', 'COPYDOWN', {}), ('op', 'hairmesh.paste_modifier', 'Paste Modifier', 'PASTEDOWN', {})]
 

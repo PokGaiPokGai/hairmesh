@@ -199,6 +199,18 @@ class TestProfileContext(unittest.TestCase):
         self.assert_creation_defaults_are_restored(self.controls, {'tube_r0': .009})
         self.assertEqual(self.P.items[ta].p['r0'], 0.0)
 
+    def test_displayed_radius_resets_after_unit_scaling(self):
+        curve, _ = self.lock()
+        bpy.ops.hairmesh.select(curve=curve)
+        self.root.scale = (2.0, 2.0, 2.0)
+        bpy.context.view_layer.update()
+        expected = 2.0 * self.controls.tube_r0
+        self.assertAlmostEqual(self.controls.tube_r0_unit, expected)
+        self.assert_creation_defaults_are_restored(self.controls, {'tube_r0_unit': .025})
+        rows = self.tool._modifier_reset_rows(bpy.context, self.tool.modifiers_rows(bpy.context))
+        item = next(i for i in self.tool.flat_items(rows) if i[:2] == ('prop', 'tube_r0_unit'))
+        self.assertTrue(item[3]['modifier_reset'])
+
     def test_extra_defaults_match_new_modifiers(self):
         a, _ta = self.lock()
         controls = bpy.context.window_manager.hairmesh_xmod

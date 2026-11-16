@@ -386,8 +386,7 @@ ACT = {
     'grab': ('hairmesh.grab_anchors', 'Move Selection (G)', 'Move (G)', 'EMPTY_ARROWS', {}),
     'rotate': ('hairmesh.rotate_anchors', 'Rotate Selection (R)', 'Rotate (R)', 'DRIVER_ROTATIONAL_DIFFERENCE', {}),
     'scale': ('hairmesh.scale_anchors', 'Scale Selection (S)', 'Scale (S)', 'MOD_LENGTH', {}),
-    # Blender's own undo / redo as buttons (1a of the second manual test of 21/10/2026): inside a pop-up no key reaches
-    # a keymap, so Ctrl+Z / Ctrl+Shift+Z do nothing while the HairMesh Menu or the Outliner is open under the mouse
+    # Blender's own undo and redo, available from the pop-up toolbar.
     'undo': ('hairmesh.undo_step', 'Undo', '', 'LOOP_BACK', {'redo': False}),
     'redo': ('hairmesh.undo_step', 'Redo', '', 'LOOP_FORWARDS', {'redo': True}),
 }
@@ -618,7 +617,7 @@ def undo_op(redo):
 
 
 class HAIRMESH_OT_undo_step(bpy.types.Operator):
-    """Undo or redo a step from inside a pop-up: a pop-up keeps the keys while it is open, so Ctrl+Z does nothing there"""
+    """Undo or redo a step from the pop-up toolbar."""
     bl_idname = 'hairmesh.undo_step'
     bl_label = 'Undo'
     bl_options = {'INTERNAL'}                                       # (no undo step of its own)
@@ -629,8 +628,7 @@ class HAIRMESH_OT_undo_step(bpy.types.Operator):
     def description(cls, context, properties):
         if not undo_op(properties.redo).poll():
             return 'No step to redo' if properties.redo else 'No step to undo'
-        return (('Redo the last step undone' if properties.redo else 'Undo the last step')
-                + ': a pop-up keeps the keys while it is open, so Ctrl+Z and Ctrl+Shift+Z do nothing here')
+        return 'Redo the last step undone' if properties.redo else 'Undo the last step'
 
     def execute(self, context):
         op = undo_op(self.redo)
@@ -1919,8 +1917,7 @@ def more_tools_items(context):
 
 
 def popup_top(context):
-    """The row above the tabs of the pop-up: the sub-tool buttons, the HairMesh Outliner (U1) and Undo / Redo (1a of
-    the second manual test of 21/10/2026: the pop-up swallows Ctrl+Z; the buttons keep it open on the state undone)."""
+    """The row above the tabs: the sub-tool buttons, HairMesh Outliner, and Undo / Redo."""
     return [*_subtool_buttons(), OUTLINER_OP_S, ('sep',), *(dim_op(it, undo_op(it[4]['redo']).poll()) for it in UNDO_REDO)]
 
 
@@ -2488,6 +2485,8 @@ class HAIRMESH_PT_popup(bpy.types.Panel):
     bl_region_type = 'HEADER'                                       # drawn only as a popup / popover, never docked (BoxCutter's helper is the same)
     bl_label = 'HairMesh Menu'
     bl_ui_units_x = POPUP_UNITS_X
+    if 'POPOVER_PASS_THROUGH_UNDO' in bpy.types.Panel.bl_rna.properties['bl_options'].enum_items:
+        bl_options = {'POPOVER_PASS_THROUGH_UNDO'}
 
     @classmethod
     def poll(cls, context):

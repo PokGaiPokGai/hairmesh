@@ -185,7 +185,12 @@ Press **6** (or **Modifiers** in the Q pie) to open the HairMesh Menu on its **M
    saved.
 3. Click **Apply**.
 
-The surface follows the curve as you edit it. Select the modifier to edit it:
+The surface follows the curve as you edit it. Select the source curve or its Profile modifier to edit it.
+Reopening the menu on that curve shows the existing modifier's controls; Apply is only needed to assign a profile.
+With several items selected, the controls edit the active (last selected) item. Delete Modifier removes that
+modifier and its Extras while keeping the source curve and the other selected items.
+
+The modifier's controls include:
 
 - **Start**, **Middle** and **End**, each with its own profile, **Radius** and **Rotation** (three profiles along the
   lock), with **= Start Profile** / **= Middle Profile** to copy one onto the next;

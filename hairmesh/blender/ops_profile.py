@@ -12,7 +12,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from bpy.types import PropertyGroup
 
-from ..core import curves as CM, groups as G, modifier as MOD, tube as TB
+from ..core import curves as CM, edit, groups as G, modifier as MOD, tube as TB
 from . import deferred, live, owner, prefs, select, session
 from .coords import f32, field_same
 
@@ -30,13 +30,7 @@ def _poll(context):
 
 def selected_tube(context):
     root, P, sel = select.current(context)
-    if P is None:
-        return root, P, None
-    for iid in reversed(sel.items):
-        it = P.items.get(iid)
-        if it is not None and it.type == 'tube':
-            return root, P, it
-    return root, P, None
+    return root, P, select.profile_tube(P, sel) if P is not None else None
 
 
 # ---------------- the panel: the preset (S.modPreset) ----------------
@@ -100,6 +94,11 @@ def panel_profile(context):
 
 # ---------------- the sheet's controls: views on the selected modifier ----------------
 
+# Blender passes the registered default directly to the setter on reset.
+# Reserve a value outside the radius field's non-negative input range.
+_RESET_RADIUS = -1.0
+
+
 def _tube():
     return selected_tube(bpy.context)
 
@@ -109,6 +108,8 @@ def _set(key, conv=lambda v: v):
         root, P, t = _tube()
         if t is None:
             return
+        if v == _RESET_RADIUS and key in ('r0', 'r1', 'r2'):
+            v = TB.tubeRefRadius(P, t)
         v = conv(v)
         if field_same(t.p.get(key), v):
             return
@@ -144,17 +145,22 @@ def _r_max(self, context=None):
     return max(8 * ref, 1.05 * max(t.p.get('r0') or 0, t.p.get('r1') or 0, t.p.get('r2') or 0))   # (rmax, 7154)
 
 
+def _radius_prop(key, description):
+    return FloatProperty(name='Radius', description=description, default=_RESET_RADIUS, min=0.0, soft_max=1000.0,
+                         get=_get(key, 0.0, float), set=_set(key, f32))
+
+
 class HairMeshTubeProps(PropertyGroup):
     """The sheet of a selected Profile modifier (tubeProps 7143): on the WindowManager, views on the model; the
     modifier's surface and the undo step follow when the slider stops (deferred.py)."""
-    tube_r0: FloatProperty(name='Radius', description='The radius at the start of the lock', min=0.0, soft_max=1000.0, get=_get('r0', 0.0, float), set=_set('r0', f32))
-    tube_r1: FloatProperty(name='Radius', description='The radius in the middle of the lock', min=0.0, soft_max=1000.0, get=_get('r1', 0.0, float), set=_set('r1', f32))
-    tube_r2: FloatProperty(name='Radius', description='The radius at the end of the lock', min=0.0, soft_max=1000.0, get=_get('r2', 0.0, float), set=_set('r2', f32))
+    tube_r0: _radius_prop('r0', 'The radius at the start of the lock')
+    tube_r1: _radius_prop('r1', 'The radius in the middle of the lock')
+    tube_r2: _radius_prop('r2', 'The radius at the end of the lock')
     tube_rot0: IntProperty(name='Rotation', description='The profile turned about the curve at the start (degrees)', min=-180, max=180, get=_get('rot0', 0, lambda v: int(round(v))), set=_set('rot0', int))
     tube_rot1: IntProperty(name='Rotation', description='The profile turned about the curve in the middle (degrees)', min=-180, max=180, get=_get('rot1', 0, lambda v: int(round(v))), set=_set('rot1', int))
     tube_rot2: IntProperty(name='Rotation', description='The profile turned about the curve at the end (degrees)', min=-180, max=180, get=_get('rot2', 0, lambda v: int(round(v))), set=_set('rot2', int))
-    tube_collapse: BoolProperty(name='Collapse the Tip', description='The end of the lock narrows to one point (on by default)', get=_get('collapse', False, bool), set=_set('collapse', bool))   # (!!it.p.collapse, 7184)
-    tube_tip_len: FloatProperty(name='Tip Length', description='Share of the length over which the tip narrows', min=0.02, max=0.8, step=1,
+    tube_collapse: BoolProperty(name='Collapse the Tip', description='The end of the lock narrows to one point (on by default)', default=True, get=_get('collapse', False, bool), set=_set('collapse', bool))   # (!!it.p.collapse, 7184)
+    tube_tip_len: FloatProperty(name='Tip Length', description='Share of the length over which the tip narrows', default=0.25, min=0.02, max=0.8, step=1,
                                 get=_get('tipLen', 0.25, float), set=_set('tipLen', f32))
     tube_step: FloatProperty(name='Loop Step', description="This modifier's own loop step: the loops of its lock after Convert, and of its preview now. 0: its group's step (the lock gets it on Convert)",
                              min=0.0, soft_max=10000.0, precision=3, get=_get('step', 0.0, float), set=lambda self, v: _set_step(v))
@@ -274,7 +280,7 @@ def _tube_poll(cls, context):
     if not _poll(context):
         return False
     if selected_tube(context)[2] is None:
-        cls.poll_message_set('Select a Profile modifier (in the Outliner, O, or a click on its surface)')
+        cls.poll_message_set('Select a curve with a Profile modifier, or the modifier itself')
         return False
     return True
 
@@ -288,6 +294,27 @@ def _curve_poll(cls, context):
         cls.poll_message_set('The source curve is missing')       # (6760, 7195)
         return False
     return True
+
+
+class HAIRMESH_OT_delete_tube(bpy.types.Operator):
+    """Delete the displayed Profile modifier and its Extras, keeping the source curve"""
+    bl_idname = 'hairmesh.delete_tube'
+    bl_label = 'Delete Modifier'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _tube_poll(cls, context)
+
+    def execute(self, context):
+        root, P, t = selected_tube(context)
+        sel = select.load(context.scene.hairmesh)
+        name, src = t.name, t.src
+        edit.deleteItem(P, t.id)
+        sel.prune(P)
+        if not sel and src in P.items:
+            sel.items = [src]
+        return _finish(context, root, P, sel, self.report, f'HairMesh: {name} deleted')
 
 
 class HAIRMESH_OT_convert_tube(bpy.types.Operator):
@@ -462,7 +489,7 @@ def tube_rows(context, P, t, room):
     from .tool import block, group_label, label_and, why_item
     c = P.items.get(t.src)
     rows = [[('label', f'{t.name} (on {c.name if c else "a deleted curve"})', 'MOD_SCREW')],
-            *label_and(group_label(P, t), ('op', 'hairmesh.delete_selected', 'Delete Modifier', 'X', {'keep_shape': False}), room)]
+            *label_and(group_label(P, t), ('op', 'hairmesh.delete_tube', 'Delete Modifier', 'X', {}), room)]
     for k, name in enumerate(('Start', 'Middle', 'End')):
         inner = [[('prop', f'tube_r{k}', 'Radius')], [('prop', f'tube_rot{k}', 'Rotation')]]
         if k > 0:
@@ -505,14 +532,14 @@ def tube_pie_items(context, P, t):
     the surface gives), Convert, Delete, the radii in the box, Edit Profiles, Copy / Paste, the HairMesh Menu"""
     from .tool import MENU_OP, pie_box
     return [('op', 'hairmesh.select', 'Its Curve', 'CURVE_DATA', {'curve': t.src}), ('op', 'hairmesh.convert_tube', 'Convert to Curves & Walls', 'OUTLINER_OB_SURFACE', {}),
-            ('op', 'hairmesh.delete_selected', 'Delete Modifier', 'X', {'keep_shape': False}),
+            ('op', 'hairmesh.delete_tube', 'Delete Modifier', 'X', {}),
             pie_box(('prop', 'tube_r0', 'Start Radius'), ('prop', 'tube_r1', 'Middle Radius'), ('prop', 'tube_r2', 'End Radius')),
             ('op', 'hairmesh.profile_editor', 'Edit Profiles', 'CURVE_BEZCIRCLE', {'target': 'TUBE'}), MENU_OP,
             ('op', 'hairmesh.copy_modifier', 'Copy Modifier', 'COPYDOWN', {}), ('op', 'hairmesh.paste_modifier', 'Paste Modifier', 'PASTEDOWN', {})]
 
 
 CLASSES = (HairMeshProfileProps, HairMeshTubeProps, HAIRMESH_OT_apply_modifier, HAIRMESH_OT_save_profile_preset, HAIRMESH_OT_delete_profile_preset,
-           HAIRMESH_OT_convert_tube, HAIRMESH_OT_tube_auto_radius, HAIRMESH_OT_tube_same_profile, HAIRMESH_OT_copy_modifier, HAIRMESH_OT_paste_modifier,
+           HAIRMESH_OT_delete_tube, HAIRMESH_OT_convert_tube, HAIRMESH_OT_tube_auto_radius, HAIRMESH_OT_tube_same_profile, HAIRMESH_OT_copy_modifier, HAIRMESH_OT_paste_modifier,
            HAIRMESH_OT_set_mod_tab)
 
 

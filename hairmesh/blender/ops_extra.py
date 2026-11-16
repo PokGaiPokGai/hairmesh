@@ -47,6 +47,20 @@ def tube_name(P, x):
 
 # ---------------- the sheet's controls: views on the selected extra ----------------
 
+# Blender passes the default directly to the setter. Negative lengths are outside the UI range.
+_RESET_LENGTH = -1.0
+
+
+def _default_length(P, x, key):
+    amplitude = key == 'amp'
+    ref = x.p.get('ampRef' if amplitude else 'radRef')
+    if not ref:
+        if not amplitude and x.p.get('radius') is not None:
+            return x.p['radius']  # Older curls stored one radius for the whole lock.
+        ref = TB.tubeRefRadius(P, P.items.get(x.tube))
+    return ref if amplitude else ref * 1.5
+
+
 def _x():
     return selected_xmod(bpy.context)
 
@@ -56,6 +70,8 @@ def _set(key, conv=lambda v: v):
         root, P, x = _x()
         if x is None:
             return
+        if v == _RESET_LENGTH and key in ('amp', 'r0', 'r1', 'r2', 'r3'):
+            v = _default_length(P, x, key)
         v = conv(v)
         if field_same(x.p.get(key), v):
             return
@@ -95,27 +111,27 @@ class HairMeshXmodProps(PropertyGroup):
     """The sheet of a selected Extra (xmodProps 7039): on the WindowManager, views on the model; the modifier's surface
     and the undo step follow when the slider stops (deferred.py). Lengths and counts are fields; fractions sliders."""
     x_ignore: BoolProperty(name='Ignore', description='On: the mask affects every extra modifier of the lock EXCEPT the ones in the list', get=_get('ignore', False, bool), set=_set('ignore', bool))
-    x_deg: IntProperty(name='Angle at 100%', description='How far the profile turns where the weight is 100% (↻ or ↺), degrees', min=0, max=720, get=_get('deg', 180, lambda v: int(round(v))), set=_set('deg', int))
-    x_amp: FloatProperty(name='Amplitude', description='How far the lock moves from its path', min=0.0, soft_max=1000.0, precision=4, get=_get('amp', 0.0, float), set=_set('amp', f32))
-    x_freq: FloatProperty(name='Frequency', description='Waves along the lock', min=0.5, max=20.0, precision=1, step=10, get=_get('freq', 1.0, float), set=_set('freq', f32))
+    x_deg: IntProperty(name='Angle at 100%', description='How far the profile turns where the weight is 100% (↻ or ↺), degrees', default=180, min=0, max=720, get=_get('deg', 180, lambda v: int(round(v))), set=_set('deg', int))
+    x_amp: FloatProperty(name='Amplitude', description='How far the lock moves from its path', default=_RESET_LENGTH, min=0.0, soft_max=1000.0, precision=4, get=_get('amp', 0.0, float), set=_set('amp', f32))
+    x_freq: FloatProperty(name='Frequency', description='Waves along the lock', default=3.0, min=0.5, max=20.0, precision=1, step=10, get=_get('freq', 1.0, float), set=_set('freq', f32))
     x_pure: FloatProperty(name='Pure Sine', description='0 irregular noise; 100% one clean sine wave (with both spreads on: a clean spiral)', min=0.0, max=1.0, subtype='FACTOR', get=_get('pure', 0.0, float), set=_set('pure', f32))
-    x_sx: FloatProperty(name='Spread Across', description='Share of the noise across the lock', min=0.0, max=1.0, subtype='FACTOR', get=_get('sx', 1.0, float), set=_set('sx', f32))
-    x_sy: FloatProperty(name='Spread Outwards', description='Share of the noise outwards (off in Plane mode)', min=0.0, max=1.0, subtype='FACTOR', get=_get('sy', 1.0, float), set=_set('sy', f32))
+    x_sx: FloatProperty(name='Spread Across', description='Share of the noise across the lock', default=1.0, min=0.0, max=1.0, subtype='FACTOR', get=_get('sx', 1.0, float), set=_set('sx', f32))
+    x_sy: FloatProperty(name='Spread Outwards', description='Share of the noise outwards (off in Plane mode)', default=1.0, min=0.0, max=1.0, subtype='FACTOR', get=_get('sy', 1.0, float), set=_set('sy', f32))
     x_plane: BoolProperty(name='Plane', description='The noise works in one plane only (across the lock, turned by the rotations below)', get=_get('plane', False, bool), set=_set('plane', bool))
     x_rot0: IntProperty(name='Rotation: Start', description='Turns the noise directions at the root (degrees)', min=-180, max=180, get=_get('rot0', 0, lambda v: int(round(v))), set=_set('rot0', int))
     x_rot1: IntProperty(name='Rotation: Middle', description='Turns the noise directions in the middle (degrees)', min=-180, max=180, get=_get('rot1', 0, lambda v: int(round(v))), set=_set('rot1', int))
     x_rot2: IntProperty(name='Rotation: End', description='Turns the noise directions at the tip (degrees)', min=-180, max=180, get=_get('rot2', 0, lambda v: int(round(v))), set=_set('rot2', int))
-    x_seed: IntProperty(name='Seed', description='Another variant of the noise', min=1, max=50, get=_get('seed', 1, lambda v: int(round(v))), set=_set('seed', int))
-    x_r0: FloatProperty(name='Root', description='Coil radius at the root: 0 the lock is only twisted here; more a volume curl, as if it wound around something', min=0.0, soft_max=1000.0, precision=4, get=_get('r0', 0.0, float), set=_set('r0', f32))
-    x_r1: FloatProperty(name='1/3', description='Coil radius at a third of the lock', min=0.0, soft_max=1000.0, precision=4, get=_get('r1', 0.0, float), set=_set('r1', f32))
-    x_r2: FloatProperty(name='2/3', description='Coil radius at two thirds of the lock', min=0.0, soft_max=1000.0, precision=4, get=_get('r2', 0.0, float), set=_set('r2', f32))
-    x_r3: FloatProperty(name='Tip', description='Coil radius at the tip', min=0.0, soft_max=1000.0, precision=4, get=_get('r3', 0.0, float), set=_set('r3', f32))
+    x_seed: IntProperty(name='Seed', description='Another variant of the noise', default=1, min=1, max=50, get=_get('seed', 1, lambda v: int(round(v))), set=_set('seed', int))
+    x_r0: FloatProperty(name='Root', description='Coil radius at the root: 0 the lock is only twisted here; more a volume curl, as if it wound around something', default=_RESET_LENGTH, min=0.0, soft_max=1000.0, precision=4, get=_get('r0', 0.0, float), set=_set('r0', f32))
+    x_r1: FloatProperty(name='1/3', description='Coil radius at a third of the lock', default=_RESET_LENGTH, min=0.0, soft_max=1000.0, precision=4, get=_get('r1', 0.0, float), set=_set('r1', f32))
+    x_r2: FloatProperty(name='2/3', description='Coil radius at two thirds of the lock', default=_RESET_LENGTH, min=0.0, soft_max=1000.0, precision=4, get=_get('r2', 0.0, float), set=_set('r2', f32))
+    x_r3: FloatProperty(name='Tip', description='Coil radius at the tip', default=_RESET_LENGTH, min=0.0, soft_max=1000.0, precision=4, get=_get('r3', 0.0, float), set=_set('r3', f32))
     x_phase: IntProperty(name='Start Angle', description='Where the spiral starts around the lock (degrees)', min=-180, max=180, get=_get('phase', 0, lambda v: int(round(v))), set=_set('phase', int))
-    x_d0: FloatProperty(name='1/4', description='Turns over the first quarter of the lock (the root)', min=0.0, max=4.0, step=5, get=_get('d0', 1.0, float), set=_set('d0', f32))
-    x_d1: FloatProperty(name='2/4', description='Turns over the second quarter of the lock', min=0.0, max=4.0, step=5, get=_get('d1', 1.0, float), set=_set('d1', f32))
-    x_d2: FloatProperty(name='3/4', description='Turns over the third quarter of the lock', min=0.0, max=4.0, step=5, get=_get('d2', 1.0, float), set=_set('d2', f32))
-    x_d3: FloatProperty(name='4/4', description='Turns over the last quarter of the lock (the tip)', min=0.0, max=4.0, step=5, get=_get('d3', 1.0, float), set=_set('d3', f32))
-    x_thick: FloatProperty(name='Thickness', description='Lock thickness inside the curl (×)', min=0.1, max=3.0, step=1, get=_get('thick', 1.0, float), set=_set('thick', f32))
+    x_d0: FloatProperty(name='1/4', description='Turns over the first quarter of the lock (the root)', default=1.5, min=0.0, max=4.0, step=5, get=_get('d0', 1.0, float), set=_set('d0', f32))
+    x_d1: FloatProperty(name='2/4', description='Turns over the second quarter of the lock', default=1.5, min=0.0, max=4.0, step=5, get=_get('d1', 1.0, float), set=_set('d1', f32))
+    x_d2: FloatProperty(name='3/4', description='Turns over the third quarter of the lock', default=1.5, min=0.0, max=4.0, step=5, get=_get('d2', 1.0, float), set=_set('d2', f32))
+    x_d3: FloatProperty(name='4/4', description='Turns over the last quarter of the lock (the tip)', default=1.5, min=0.0, max=4.0, step=5, get=_get('d3', 1.0, float), set=_set('d3', f32))
+    x_thick: FloatProperty(name='Thickness', description='Lock thickness inside the curl (×)', default=1.0, min=0.1, max=3.0, step=1, get=_get('thick', 1.0, float), set=_set('thick', f32))
     x_spin: IntProperty(name='Rotation in Spiral', description='Turns the cross-section inside the spiral (degrees)', min=-180, max=180, get=_get('spin', 0, lambda v: int(round(v))), set=_set('spin', int))
     x_follow: BoolProperty(name='Twist the Profile', description='The cross-section turns with the spiral (a twisted lock); off: it keeps its direction', get=_get('follow', False, bool), set=_set('follow', bool))
     x_smooth: FloatProperty(name='Smooth the Path', description='The spiral winds around a smoothed path, so on the bends of a curved lock the coils do not cut into each other (the lock shape gets softer)', min=0.0, max=1.0, subtype='FACTOR', get=_get('smooth', 0.0, float), set=_set('smooth', f32))

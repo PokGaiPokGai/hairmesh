@@ -135,20 +135,20 @@ class HairMeshTopoItem(PropertyGroup):
     cap_mode: EnumProperty(name='Fill', description='How the cap fills the hole: quads, a point or the fewest triangles', items=CAP_MODES,
                            get=_getter(_cap, 'mode', 'quad', lambda v: _MODE_IDX.get(v, 0)), set=_setter(_cap, 'mode', lambda v: _IDX_MODE[v]))
     cap_start: BoolProperty(name='Start (Root)', description="Close the start of every lock (the curves' first anchors)",
-                            get=_getter(_cap, 'start', True, lambda v: v is not False), set=_setter(_cap, 'start', bool))
+                            default=CAP_DEFAULTS['start'], get=_getter(_cap, 'start', True, lambda v: v is not False), set=_setter(_cap, 'start', bool))
     cap_end: BoolProperty(name='End (If Open)', description='Close the end too when it is open (a pointed tip needs no cap)',
-                          get=_getter(_cap, 'end', True, lambda v: v is not False), set=_setter(_cap, 'end', bool))
+                          default=CAP_DEFAULTS['end'], get=_getter(_cap, 'end', True, lambda v: v is not False), set=_setter(_cap, 'end', bool))
     cap_size: FloatProperty(name='Size', description="How far the cap is pushed out of the lock's end and in towards its middle (0: a flat cap)", min=0.0, soft_max=10000.0,
                             get=_getter(_cap, 'size', 0, float), set=_setter(_cap, 'size', f32))
-    cap_segs: IntProperty(name='Segments', description='Rings across the bevel', min=1, max=8,
+    cap_segs: IntProperty(name='Segments', description='Rings across the bevel', default=CAP_DEFAULTS['segs'], min=1, max=8,
                           get=_getter(_cap, 'segs', 2, int), set=_setter(_cap, 'segs', int))
-    cap_round: FloatProperty(name='Roundness', description='0%: a straight chamfer, 100%: a round arc', min=0.0, max=1.0, subtype='FACTOR',
+    cap_round: FloatProperty(name='Roundness', description='0%: a straight chamfer, 100%: a round arc', default=CAP_DEFAULTS['round'], min=0.0, max=1.0, subtype='FACTOR',
                              get=_getter(_cap, 'round', 1, float), set=_setter(_cap, 'round', f32))
     skin_open: BoolProperty(name='Also Between Open Curves', description='Edge curves of the group (used by at most one wall) get a wall to their nearest neighbor',
                             get=_getter(_skin, 'open', False, bool), set=_setter(_skin, 'open', bool))
     skin_bulge: FloatProperty(name='Bulge', description='Bulge of the walls Convert makes', min=-1.0, max=1.0, subtype='FACTOR',   # (a fraction: a slider, as the wall's Bulge)
                               get=_getter(_skin, 'bulge', 0, float), set=_setter(_skin, 'bulge', f32, rebuild=False))
-    tip_dens: FloatProperty(name='Density', description='Loop density where the mask is painted: ×2 twice as many loops, ×0.5 half as many', min=0.25, max=4.0,
+    tip_dens: FloatProperty(name='Density', description='Loop density where the mask is painted: ×2 twice as many loops, ×0.5 half as many', default=TIP_DEFAULTS['dens'], min=0.25, max=4.0,
                             get=_getter(_tip, 'dens', 1.5, float), set=_setter(_tip, 'dens', f32, touch=True))
 
 

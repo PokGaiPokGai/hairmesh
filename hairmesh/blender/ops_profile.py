@@ -12,7 +12,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from bpy.types import PropertyGroup
 
-from ..core import curves as CM, groups as G, modifier as MOD, tube as TB
+from ..core import curves as CM, edit, groups as G, modifier as MOD, tube as TB
 from . import deferred, live, owner, prefs, select, session
 from .coords import f32, field_same
 
@@ -30,13 +30,7 @@ def _poll(context):
 
 def selected_tube(context):
     root, P, sel = select.current(context)
-    if P is None:
-        return root, P, None
-    for iid in reversed(sel.items):
-        it = P.items.get(iid)
-        if it is not None and it.type == 'tube':
-            return root, P, it
-    return root, P, None
+    return root, P, select.profile_tube(P, sel) if P is not None else None
 
 
 # ---------------- the panel: the preset (S.modPreset) ----------------
@@ -274,7 +268,7 @@ def _tube_poll(cls, context):
     if not _poll(context):
         return False
     if selected_tube(context)[2] is None:
-        cls.poll_message_set('Select a Profile modifier (in the Outliner, O, or a click on its surface)')
+        cls.poll_message_set('Select a curve with a Profile modifier, or the modifier itself')
         return False
     return True
 
@@ -288,6 +282,27 @@ def _curve_poll(cls, context):
         cls.poll_message_set('The source curve is missing')       # (6760, 7195)
         return False
     return True
+
+
+class HAIRMESH_OT_delete_tube(bpy.types.Operator):
+    """Delete the displayed Profile modifier and its Extras, keeping the source curve"""
+    bl_idname = 'hairmesh.delete_tube'
+    bl_label = 'Delete Modifier'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return _tube_poll(cls, context)
+
+    def execute(self, context):
+        root, P, t = selected_tube(context)
+        sel = select.load(context.scene.hairmesh)
+        name, src = t.name, t.src
+        edit.deleteItem(P, t.id)
+        sel.prune(P)
+        if not sel and src in P.items:
+            sel.items = [src]
+        return _finish(context, root, P, sel, self.report, f'HairMesh: {name} deleted')
 
 
 class HAIRMESH_OT_convert_tube(bpy.types.Operator):
@@ -462,7 +477,7 @@ def tube_rows(context, P, t, room):
     from .tool import block, group_label, label_and, why_item
     c = P.items.get(t.src)
     rows = [[('label', f'{t.name} (on {c.name if c else "a deleted curve"})', 'MOD_SCREW')],
-            *label_and(group_label(P, t), ('op', 'hairmesh.delete_selected', 'Delete Modifier', 'X', {'keep_shape': False}), room)]
+            *label_and(group_label(P, t), ('op', 'hairmesh.delete_tube', 'Delete Modifier', 'X', {}), room)]
     for k, name in enumerate(('Start', 'Middle', 'End')):
         inner = [[('prop', f'tube_r{k}', 'Radius')], [('prop', f'tube_rot{k}', 'Rotation')]]
         if k > 0:
@@ -505,14 +520,14 @@ def tube_pie_items(context, P, t):
     the surface gives), Convert, Delete, the radii in the box, Edit Profiles, Copy / Paste, the HairMesh Menu"""
     from .tool import MENU_OP, pie_box
     return [('op', 'hairmesh.select', 'Its Curve', 'CURVE_DATA', {'curve': t.src}), ('op', 'hairmesh.convert_tube', 'Convert to Curves & Walls', 'OUTLINER_OB_SURFACE', {}),
-            ('op', 'hairmesh.delete_selected', 'Delete Modifier', 'X', {'keep_shape': False}),
+            ('op', 'hairmesh.delete_tube', 'Delete Modifier', 'X', {}),
             pie_box(('prop', 'tube_r0', 'Start Radius'), ('prop', 'tube_r1', 'Middle Radius'), ('prop', 'tube_r2', 'End Radius')),
             ('op', 'hairmesh.profile_editor', 'Edit Profiles', 'CURVE_BEZCIRCLE', {'target': 'TUBE'}), MENU_OP,
             ('op', 'hairmesh.copy_modifier', 'Copy Modifier', 'COPYDOWN', {}), ('op', 'hairmesh.paste_modifier', 'Paste Modifier', 'PASTEDOWN', {})]
 
 
 CLASSES = (HairMeshProfileProps, HairMeshTubeProps, HAIRMESH_OT_apply_modifier, HAIRMESH_OT_save_profile_preset, HAIRMESH_OT_delete_profile_preset,
-           HAIRMESH_OT_convert_tube, HAIRMESH_OT_tube_auto_radius, HAIRMESH_OT_tube_same_profile, HAIRMESH_OT_copy_modifier, HAIRMESH_OT_paste_modifier,
+           HAIRMESH_OT_delete_tube, HAIRMESH_OT_convert_tube, HAIRMESH_OT_tube_auto_radius, HAIRMESH_OT_tube_same_profile, HAIRMESH_OT_copy_modifier, HAIRMESH_OT_paste_modifier,
            HAIRMESH_OT_set_mod_tab)
 
 

@@ -1919,7 +1919,8 @@ def modifiers_rows(context, room=ROOM):
         return [[('label', 'No HairMesh project', 'INFO')]]
     last = select.last_item(P, sel)
     mt = context.scene.hairmesh_profile.mod_tab
-    sheet = (tube_rows(context, P, last, room) if last.type == 'tube' else xmod_rows(context, P, last, room, brush=mt != 'EXTRA') if last.type == 'xmod'
+    tube = select.profile_tube(P, sel)
+    sheet = (tube_rows(context, P, tube, room) if tube is not None else xmod_rows(context, P, last, room, brush=mt != 'EXTRA') if last.type == 'xmod'
              else topo_sheet(context, P, last, room)) if last is not None else None
     tab = (profile_tab_rows(context, room, sheet is not None) if mt == 'PROFILE' else extra_tab_rows(context, room, sheet) if mt == 'EXTRA'
            else modifier_tool_rows(context, room, sheet is not None, label=False))

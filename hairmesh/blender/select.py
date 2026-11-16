@@ -79,6 +79,18 @@ def last_item(P, sel):
     return P.items.get(sel.items[len(sel.items) - 1])
 
 
+def profile_tube(P, sel):
+    """The active item's Profile modifier: the tube itself or the one belonging to its source curve.
+    Never fall back to an earlier selected item: the visible sheet and its controls must have one target.
+    """
+    it = last_item(P, sel)
+    if it is not None and it.type == 'tube':
+        return it
+    if it is not None and it.type == 'curve':
+        return next((t for t in P.tubes() if t.src == it.id), None)
+    return None
+
+
 def last_wall(P, sel):
     it = last_item(P, sel)
     return it if it is not None and it.type == 'surface' else None

@@ -94,6 +94,11 @@ def panel_profile(context):
 
 # ---------------- the sheet's controls: views on the selected modifier ----------------
 
+# Blender passes the registered default directly to the setter on reset.
+# Reserve a value outside the radius field's non-negative input range.
+_RESET_RADIUS = -1.0
+
+
 def _tube():
     return selected_tube(bpy.context)
 
@@ -103,6 +108,8 @@ def _set(key, conv=lambda v: v):
         root, P, t = _tube()
         if t is None:
             return
+        if v == _RESET_RADIUS and key in ('r0', 'r1', 'r2'):
+            v = TB.tubeRefRadius(P, t)
         v = conv(v)
         if field_same(t.p.get(key), v):
             return
@@ -138,17 +145,22 @@ def _r_max(self, context=None):
     return max(8 * ref, 1.05 * max(t.p.get('r0') or 0, t.p.get('r1') or 0, t.p.get('r2') or 0))   # (rmax, 7154)
 
 
+def _radius_prop(key, description):
+    return FloatProperty(name='Radius', description=description, default=_RESET_RADIUS, min=0.0, soft_max=1000.0,
+                         get=_get(key, 0.0, float), set=_set(key, f32))
+
+
 class HairMeshTubeProps(PropertyGroup):
     """The sheet of a selected Profile modifier (tubeProps 7143): on the WindowManager, views on the model; the
     modifier's surface and the undo step follow when the slider stops (deferred.py)."""
-    tube_r0: FloatProperty(name='Radius', description='The radius at the start of the lock', min=0.0, soft_max=1000.0, get=_get('r0', 0.0, float), set=_set('r0', f32))
-    tube_r1: FloatProperty(name='Radius', description='The radius in the middle of the lock', min=0.0, soft_max=1000.0, get=_get('r1', 0.0, float), set=_set('r1', f32))
-    tube_r2: FloatProperty(name='Radius', description='The radius at the end of the lock', min=0.0, soft_max=1000.0, get=_get('r2', 0.0, float), set=_set('r2', f32))
+    tube_r0: _radius_prop('r0', 'The radius at the start of the lock')
+    tube_r1: _radius_prop('r1', 'The radius in the middle of the lock')
+    tube_r2: _radius_prop('r2', 'The radius at the end of the lock')
     tube_rot0: IntProperty(name='Rotation', description='The profile turned about the curve at the start (degrees)', min=-180, max=180, get=_get('rot0', 0, lambda v: int(round(v))), set=_set('rot0', int))
     tube_rot1: IntProperty(name='Rotation', description='The profile turned about the curve in the middle (degrees)', min=-180, max=180, get=_get('rot1', 0, lambda v: int(round(v))), set=_set('rot1', int))
     tube_rot2: IntProperty(name='Rotation', description='The profile turned about the curve at the end (degrees)', min=-180, max=180, get=_get('rot2', 0, lambda v: int(round(v))), set=_set('rot2', int))
-    tube_collapse: BoolProperty(name='Collapse the Tip', description='The end of the lock narrows to one point (on by default)', get=_get('collapse', False, bool), set=_set('collapse', bool))   # (!!it.p.collapse, 7184)
-    tube_tip_len: FloatProperty(name='Tip Length', description='Share of the length over which the tip narrows', min=0.02, max=0.8, step=1,
+    tube_collapse: BoolProperty(name='Collapse the Tip', description='The end of the lock narrows to one point (on by default)', default=True, get=_get('collapse', False, bool), set=_set('collapse', bool))   # (!!it.p.collapse, 7184)
+    tube_tip_len: FloatProperty(name='Tip Length', description='Share of the length over which the tip narrows', default=0.25, min=0.02, max=0.8, step=1,
                                 get=_get('tipLen', 0.25, float), set=_set('tipLen', f32))
     tube_step: FloatProperty(name='Loop Step', description="This modifier's own loop step: the loops of its lock after Convert, and of its preview now. 0: its group's step (the lock gets it on Convert)",
                              min=0.0, soft_max=10000.0, precision=3, get=_get('step', 0.0, float), set=lambda self, v: _set_step(v))

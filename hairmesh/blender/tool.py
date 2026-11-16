@@ -641,6 +641,71 @@ class HAIRMESH_OT_undo_step(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _modifier_setting(context, name):
+    from .ops_extra import XMOD_ATTRS
+    from .ops_profile import TUBE_ATTRS
+    from .ops_topology import TOPO_DEF_ATTRS, TOPO_ITEM_ATTRS
+
+    if name not in TUBE_ATTRS | XMOD_ATTRS | TOPO_DEF_ATTRS | TOPO_ITEM_ATTRS:
+        return None
+    data = props.data_of(context, name)
+    prop = data.bl_rna.properties[name]
+    if prop.type in {'BOOLEAN', 'INT', 'FLOAT'}:
+        return data, prop
+    return None
+
+
+class HAIRMESH_OT_reset_modifier_default(bpy.types.Operator):
+    """Restore this field to its HairMesh default"""
+    bl_idname = 'hairmesh.reset_modifier_default'
+    bl_label = 'Reset to Default Value (HairMesh)'
+    bl_options = {'INTERNAL'}
+
+    attribute: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        return owner.visible(context) and session.find_root(context) is not None
+
+    def execute(self, context):
+        setting = _modifier_setting(context, self.attribute)
+        if setting is None:
+            return {'CANCELLED'}
+        data, prop = setting
+        before = getattr(data, self.attribute)
+        setattr(data, self.attribute, prop.default)
+        # The WindowManager fields already commit their own undo via deferred.changed.
+        if isinstance(data.id_data, bpy.types.Scene) and getattr(data, self.attribute) != before:
+            bpy.ops.ed.undo_push(message=f'Reset {prop.name}')
+        return {'FINISHED'}
+
+
+def _modifier_reset_menu(self, context):
+    # The native reset needs the active button and can lose it in the popup's nested menu.
+    if context.region_popup is None or not owner.visible(context):
+        return
+    prop = getattr(context, 'button_prop', None)
+    if prop is None:
+        return
+    setting = _modifier_setting(context, prop.identifier)
+    if setting is None or setting[0] != getattr(context, 'button_pointer', None):
+        return
+    self.layout.operator(HAIRMESH_OT_reset_modifier_default.bl_idname, icon='LOOP_BACK').attribute = prop.identifier
+
+
+def _modifier_reset_rows(context, rows):
+    """Attach the field reset button to the popup controls, including their nested sections."""
+    def with_reset(item):
+        if item[0] == 'block':
+            return (*item[:4], _modifier_reset_rows(context, item[4]), *item[5:])
+        if item[0] == 'prop' and _modifier_setting(context, item[1]) is not None:
+            opts = item[3] if len(item) > 3 else {}
+            return (*item[:3], {**opts, 'modifier_reset': True})
+        return item
+
+    return [[with_reset(item) for item in row] for row in rows]
+
+
 class HAIRMESH_OT_why(bpy.types.Operator):
     """Show why the controls here are dimmed"""
     bl_idname = 'hairmesh.why'
@@ -726,14 +791,15 @@ def item_est(context, item, hm=None):
     if k == 'label':
         return 10.0 if item[1] else 1.0
     if k == 'prop':
+        reset = 1.0 if len(item) > 3 and item[3].get('modifier_reset') else 0.0
         if item[2] or expanded(item):
-            return 10.0
+            return 10.0 + reset
         data, rna = _prop_rna(context, item[1], hm)
         if rna is None:
             return 10.0
         if rna.type == 'BOOLEAN' or (rna.type == 'FLOAT' and getattr(rna, 'array_length', 0) and rna.subtype in ('COLOR', 'COLOR_GAMMA')):
-            return 1.0
-        return 10.0
+            return 1.0 + reset
+        return 10.0 + reset
     if k in ('op', 'toggle', 'menu', 'subtool'):
         return 10.0 if item[2] else 1.0
     return 10.0
@@ -768,8 +834,11 @@ def item_need(context, item, hm=None):
         if rna is None:
             return 1.0
         name = item[2]
+        reset = 1.0 if len(item) > 3 and item[3].get('modifier_reset') else 0.0
         if rna.type in ('FLOAT', 'INT') and not getattr(rna, 'array_length', 0):
-            return fit.slider_need(name, _prop_value_text(data, rna, item[1])) if name else fit.units(_prop_value_text(data, rna, item[1])) + fit.CLIP_PAD
+            value = _prop_value_text(data, rna, item[1])
+            need = fit.slider_need(name, value) if name else fit.units(value) + fit.CLIP_PAD
+            return need + reset
         if rna.type == 'ENUM' and expanded(item):                   # (the buttons share the width evenly)
             n = len(rna.enum_items)
             return (fit.label_need(f'{name}:', False) if name else 0.0) + n * max(fit.button_need(e.name, False) for e in rna.enum_items)
@@ -780,7 +849,7 @@ def item_need(context, item, hm=None):
             icon = len(item) > 3 and item[3].get('icon')
             return fit.button_need(_prop_value_text(data, rna, item[1]), bool(icon))
         if rna.type == 'BOOLEAN':
-            return fit.button_need(name, True) if name else 0.0
+            return (fit.button_need(name, True) if name else 0.0) + reset
         return 0.0                                                  # a colour swatch
     return 0.0
 
@@ -2162,7 +2231,8 @@ def draw_item(layout, hm, item, width=None):
     elif kind == 'prop':
         lay = layout
         opts = item[3] if len(item) > 3 else {}
-        if not (opts.get('active', True) and opts.get('enabled', True)):
+        reset = opts.get('modifier_reset')
+        if reset or not (opts.get('active', True) and opts.get('enabled', True)):
             lay = layout.row(align=True); lay.alignment = layout.alignment
             lay.active = opts.get('active', True)                   # dimmed, still editable (a slider that changes nothing now)
             lay.enabled = opts.get('enabled', True)                 # locked (a group colour covered by a parent's)
@@ -2176,6 +2246,8 @@ def draw_item(layout, hm, item, width=None):
             r.row(align=True).prop(data, item[1], expand=True)
         else:
             lay.prop(data, item[1], text=item[2], slider=is_slider(data.bl_rna.properties.get(item[1])), **kw)   # (item 7: a fraction a slider, a measure or a count a field)
+            if reset:
+                lay.operator(HAIRMESH_OT_reset_modifier_default.bl_idname, text='', icon='LOOP_BACK').attribute = item[1]
     elif kind == 'toggle':
         lay = layout
         opts = item[4] if len(item) > 4 else {}
@@ -2404,6 +2476,8 @@ def draw_popup(layout, context):
     draw_item(col, hm, HELP_OP)                                     # (item 9: the How To of the sub-tool and its tab, a tooltip and a click away)
     body = split.column()
     rows = popup_tabs(context)[tab]
+    if tab in ('SELECTION', 'MODIFIERS'):
+        rows = _modifier_reset_rows(context, rows)
     draw_rows(body, hm, rows, ROOM)                                 # (the sheets keep within MAX_ROWS with the blocks as designed; a block the user opens may add rows)
 
 
@@ -2571,7 +2645,7 @@ def menu_func_object(self, context):
     self.layout.menu(HAIRMESH_MT_menu.bl_idname, text='HairMesh', **icons.icon_kw(LOGO))
 
 
-_CLASSES = (HAIRMESH_MT_more_tools, HAIRMESH_OT_toggle_tool, HAIRMESH_OT_set_subtool, HAIRMESH_OT_toggle_block, HAIRMESH_OT_undo_step, HAIRMESH_OT_why, HAIRMESH_UL_conversion, HAIRMESH_OT_expand_all, HAIRMESH_OT_how_to, *SUBTOOL_KEY_OPS, HAIRMESH_OT_open_modifiers, HAIRMESH_MT_walls, HAIRMESH_MT_gizmo, HAIRMESH_MT_group, HAIRMESH_MT_conversion,
+_CLASSES = (HAIRMESH_MT_more_tools, HAIRMESH_OT_toggle_tool, HAIRMESH_OT_set_subtool, HAIRMESH_OT_toggle_block, HAIRMESH_OT_undo_step, HAIRMESH_OT_reset_modifier_default, HAIRMESH_OT_why, HAIRMESH_UL_conversion, HAIRMESH_OT_expand_all, HAIRMESH_OT_how_to, *SUBTOOL_KEY_OPS, HAIRMESH_OT_open_modifiers, HAIRMESH_MT_walls, HAIRMESH_MT_gizmo, HAIRMESH_MT_group, HAIRMESH_MT_conversion,
             HAIRMESH_MT_move_to_group, HAIRMESH_MT_menu, HAIRMESH_MT_pie, HAIRMESH_MT_subtools, HAIRMESH_PT_popup)
 
 
@@ -2582,9 +2656,11 @@ def register():
     from bl_ui.space_toolsystem_toolbar import VIEW3D_PT_tools_active as tools
     hops = any(getattr(t, 'idname', None) == 'Hops' for t in tools._tools['OBJECT'])   # (register_tool prints a warning when `after` finds nothing)
     bpy.utils.register_tool(HAIRMESH_WT_tool, after={'Hops'} if hops else None, separator=True)   # below HardOps when it is installed, else at the end
+    bpy.types.UI_MT_button_context_menu.append(_modifier_reset_menu)
 
 
 def unregister():
+    bpy.types.UI_MT_button_context_menu.remove(_modifier_reset_menu)
     bpy.utils.unregister_tool(HAIRMESH_WT_tool)
     for cls in reversed(_CLASSES):
         bpy.utils.unregister_class(cls)

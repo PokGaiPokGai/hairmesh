@@ -486,11 +486,7 @@ def newExtra(P, t, kind):
     """port of newExtra (hair-modeler.clean.html:6549): a new extra of `kind` on the modifier t, with the defaults
     around the modifier's radius; named "<Kind> N (<curve>)" and placed after the modifier and its other extras. Marks
     the modifier dirty. Reads autoTubeRadius when the modifier has no rRef (the caller rebuilds dirty curves first)."""
-    r = t.p.get('rRef')                                             # (t.p.rRef || autoTubeRadius(c) || S.scale * 0.01)
-    if not truthy(r):
-        r = autoTubeRadius(P, P.items.get(t.src))
-        if not truthy(r):
-            r = P.S.scale * 0.01
+    r = tubeRefRadius(P, t)
     if kind == 'mask':
         p = {'only': None, 'ignore': False}
     elif kind == 'thick':
@@ -676,6 +672,18 @@ def autoTubeRadius(P, c):
     ws.sort()
     r = ws[len(ws) >> 1] * 0.5 if ws else length * 0.06
     return js_or(clamp(r, length * 0.02, length * 0.2), P.S.scale * 0.01)
+
+
+def tubeRefRadius(P, t):
+    """The automatic radius stored on the Profile, or the calculated radius for an older modifier."""
+    if t is not None:
+        ref = t.p.get('rRef')
+        if truthy(ref):
+            return ref
+        curve = P.items.get(t.src)
+        if curve is not None:
+            return autoTubeRadius(P, curve)
+    return P.S.scale * 0.01
 
 
 def ensureTubeRef(P, it):

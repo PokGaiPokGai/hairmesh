@@ -42,8 +42,8 @@ class TestProfileContext(unittest.TestCase):
     def controls(self):
         return bpy.context.window_manager.hairmesh_tube
 
-    def curve(self, x=0.0):
-        bpy.ops.hairmesh.draw_curve(points_json=json.dumps([[x, 0, 0], [x+.01, .04, 0], [x+.02, .08, 0]]))
+    def curve(self, x=0.0, length=.08):
+        bpy.ops.hairmesh.draw_curve(points_json=json.dumps([[x, 0, 0], [x+.01, length/2, 0], [x+.02, length, 0]]))
         return self.select.current(bpy.context)[2].items[-1]
 
     def lock(self, x=0.0, preset='Half circle'):
@@ -170,6 +170,59 @@ class TestProfileContext(unittest.TestCase):
         self.assertNotIn(tid, self.P.items)
         self.assertNotIn(cid, self.P.items)
         self.assertTrue(self.P.surfaces())
+
+    def assert_creation_defaults_are_restored(self, controls, edits):
+        for name, edited in edits.items():
+            with self.subTest(field=name):
+                initial = getattr(controls, name)
+                self.assertNotAlmostEqual(edited, initial)
+                setattr(controls, name, edited)
+                self.assertAlmostEqual(getattr(controls, name), edited)
+                # The native reset reads this default and passes it to the setter.
+                setattr(controls, name, controls.bl_rna.properties[name].default)
+                self.assertAlmostEqual(getattr(controls, name), initial)
+
+    def test_reset_uses_profile_defaults_from_the_active_curve(self):
+        a, ta = self.lock()
+        bpy.ops.hairmesh.select(curve=a)
+        a_radius = self.controls.tube_r0
+        self.assert_creation_defaults_are_restored(self.controls, {
+            'tube_r0': .02, 'tube_r1': .03, 'tube_r2': .04, 'tube_tip_len': .5, 'tube_collapse': False,
+        })
+        self.controls.tube_r0 = 0.0
+        self.assertEqual(self.controls.tube_r0, 0.0)
+        self.assertAlmostEqual(self.P.items[ta].p['r1'], a_radius)
+        b = self.curve(.1, length=.25)
+        self.assertEqual(bpy.ops.hairmesh.apply_modifier(), {'FINISHED'})
+        bpy.ops.hairmesh.select(curve=b)
+        self.assertNotAlmostEqual(self.controls.tube_r0, a_radius)
+        self.assert_creation_defaults_are_restored(self.controls, {'tube_r0': .009})
+        self.assertEqual(self.P.items[ta].p['r0'], 0.0)
+
+    def test_extra_defaults_match_new_modifiers(self):
+        a, _ta = self.lock()
+        controls = bpy.context.window_manager.hairmesh_xmod
+        for kind, edits in (
+            ('TWIST', {'x_deg': 45}),
+            ('NOISE', {'x_amp': .035, 'x_freq': 6.0, 'x_sx': .4, 'x_sy': .6, 'x_seed': 12}),
+            ('CURL', {'x_r0': .033, 'x_r1': .04, 'x_r2': .05, 'x_r3': .06,
+                      'x_d0': .5, 'x_d1': .4, 'x_d2': .3, 'x_d3': .2, 'x_thick': 1.6}),
+        ):
+            bpy.ops.hairmesh.select(curve=a)
+            self.assertEqual(bpy.ops.hairmesh.add_extra(kind=kind), {'FINISHED'})
+            self.assert_creation_defaults_are_restored(controls, edits)
+
+    def test_topology_defaults_match_new_modifiers(self):
+        self.assertEqual(bpy.ops.hairmesh.add_group(name='Reset'), {'FINISHED'})
+        group = self.selected()[0]
+        self.assertEqual(bpy.ops.hairmesh.add_caps(), {'FINISHED'})
+        controls = bpy.context.window_manager.hairmesh_topo
+        self.assert_creation_defaults_are_restored(controls, {
+            'cap_start': False, 'cap_end': False, 'cap_segs': 5, 'cap_round': .4,
+        })
+        bpy.ops.hairmesh.select(item=group)
+        self.assertEqual(bpy.ops.hairmesh.add_tips(), {'FINISHED'})
+        self.assert_creation_defaults_are_restored(controls, {'tip_dens': 2.0})
 
     def test_radius_undo_redo_keeps_source_curve_context(self):
         cid, tid = self.lock()

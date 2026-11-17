@@ -131,7 +131,7 @@ class TestOutliner(unittest.TestCase):
     def test_eyes_of_group_curve_and_wall(self):
         self.assertEqual(bpy.ops.hairmesh.toggle_visible(item=self.g.id), {'FINISHED'})
         P = self.P(); self.assertFalse(P.items[self.g.id].visible)
-        self.assertTrue(next(iter(self.live.live_objects(self.root).values())).hide_viewport, 'the live walls of a hidden group are hidden')
+        self.assertFalse(next(iter(self.live.live_objects(self.root).values())).visible_get(), 'the native collection hides its live wall objects')
         rows, _info = self.rows(); self.assertTrue(rows[1].hidden); self.assertTrue(rows[2].left.hidden)
         bpy.ops.hairmesh.toggle_visible(item=self.g.id); self.assertTrue(self.P().items[self.g.id].visible)
         self.assertEqual(bpy.ops.hairmesh.toggle_visible(item=-1), {'CANCELLED'}, 'no head')
@@ -205,9 +205,9 @@ class TestOutliner(unittest.TestCase):
         self.assertEqual(self.hm.item_name, ''); self.hm.item_name = 'x'
         self.assertEqual(bpy.ops.hairmesh.rename_item(name='x'), {'CANCELLED'})
         keys = {(idname, ev['type']) for idname, ev, _p in self.keymaps.TOOL_ITEMS}
-        self.assertIn(('wm.call_panel', 'O'), keys); self.assertNotIn(('hairmesh.rename_item', 'F2'), keys)
+        self.assertNotIn(('wm.call_panel', 'O'), keys); self.assertNotIn(('hairmesh.rename_item', 'F2'), keys)
         self.assertEqual([(idname, ev['type'], p) for idname, ev, p in self.keymaps.GENERIC_ITEMS], [('hairmesh.rename_item', 'F2', {'tool_only': True})], 'F2 in the 3D View Generic keymap: the viewport and the sidebar')
-        self.assertEqual([p for idname, ev, p in self.keymaps.TOOL_ITEMS if ev['type'] == 'O'], [{'name': 'HAIRMESH_PT_outliner', 'keep_open': True}])
+        self.assertEqual([p for idname, ev, p in self.keymaps.TOOL_ITEMS if ev['type'] == 'O'], [])
 
     def test_cut_paste_move_here_and_undo(self):
         wm = bpy.context.window_manager
@@ -273,12 +273,12 @@ class TestOutliner(unittest.TestCase):
         bpy.ops.hairmesh.select_item(item=h.id); bpy.ops.hairmesh.delete_group()
         self.assertEqual([e.gid for e in self.hm.rows], [self.g.id], 'the row of a deleted group goes')
         for name in ('HAIRMESH_PT_outliner', 'HAIRMESH_PT_outliner_dock'):
-            self.assertTrue(hasattr(bpy.types, name), name)
-        self.assertEqual(bpy.types.HAIRMESH_PT_outliner.bl_label, 'HairMesh Outliner')
-        self.assertTrue(bpy.types.HAIRMESH_PT_outliner_dock.poll(bpy.context))
+            self.assertFalse(hasattr(bpy.types, name), name)
+        self.assertEqual(bpy.types.HAIRMESH_PT_group.bl_context, 'collection')
+        self.assertEqual(bpy.types.HAIRMESH_PT_selection.bl_context, 'modifier')
         bpy.ops.hairmesh.select(deselect_all=True)
-        self.assertEqual(self.tool.pie_items(bpy.context)[7], self.tool.OUTLINER_OP, 'the outliner in the pie')
-        self.assertIn(self.tool.OUTLINER_OP_S, self.tool.popup_top(bpy.context), 'and on top of the HairMesh Menu')
+        self.assertEqual(self.tool.pie_items(bpy.context)[7], ('empty',), 'native Outliner replaces the duplicate manager')
+        self.assertNotIn(self.tool.OUTLINER_OP_S, self.tool.popup_top(bpy.context))
         self.assertEqual(self.OL.summary_text(self.rows()[1]), '4 items · 2 hidden by the group mode', 'A, B, R and the wall')
 
 

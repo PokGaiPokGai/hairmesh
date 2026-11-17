@@ -200,7 +200,14 @@ def steps():
             at = (mid[0] - 260, mid[1] + 200)
         area.tag_redraw()
         yield 0.4
-        yield from shot_popup(name, key, at, pie=pie)
+        if key is None:
+            tree = next(a for a in win.screen.areas if a.type == 'OUTLINER')
+            with bpy.context.temp_override(area=tree, region=next(r for r in tree.regions if r.type == 'WINDOW')):
+                bpy.ops.outliner.show_hierarchy()
+            yield .4
+            save(name, window_pixels()[tree.y:tree.y+tree.height, tree.x:tree.x+tree.width], measure())
+        else:
+            yield from shot_popup(name, key, at, pie=pie)
 
 
 _gen = steps()

@@ -144,9 +144,9 @@ class TestGroupOperators(unittest.TestCase):
         bpy.ops.hairmesh.select_group(group=g.id)                   # the wall was selected: the group panel needs the group selected
         self.hm.group_visible = False
         P = self.P(); self.assertFalse(P.items[g.id].visible)
-        self.assertFalse(bpy.data.collections['Fringe'].hide_viewport, 'the collection is left enabled: disabling it would make it inactive')
+        self.assertTrue(bpy.data.collections['Fringe'].hide_viewport, 'native collection visibility owns the group visibility')
         self.assertEqual(self.active_gid(), g.id, 'still the selected group')
-        self.assertTrue(next(iter(self.live.live_objects(self.root).values())).hide_viewport, 'the live walls of a hidden group are hidden')
+        self.assertFalse(next(iter(self.live.live_objects(self.root).values())).visible_get(), 'the native collection hides its live wall objects')
         self.assertEqual(self.G.shownCurves(P, active_group=g.id)[0], [], 'its curves are neither drawn nor picked')
         self.hm.group_visible = True
         P = self.P(); self.assertTrue(P.items[g.id].visible); self.assertFalse(next(iter(self.live.live_objects(self.root).values())).hide_viewport)
@@ -238,7 +238,7 @@ class TestGroupOperators(unittest.TestCase):
         self.assertIn(('prop', 'settings_xray'), popup)
         self.assertNotIn('HAIRMESH_MT_select_group', [it[1] for it in popup], 'the list of groups is the outliner (U6)'); self.assertFalse(hasattr(bpy.types, 'HAIRMESH_MT_select_group'))
         self.assertEqual(popup.count(('hairmesh.convert', {})), 1, 'Convert once: the Conversion tab'); self.assertEqual(popup.count(('hairmesh.set_head', {})), 1)
-        self.assertEqual([it for it in sections[0][2][0]], [*self.tool._subtool_buttons(), self.tool.OUTLINER_OP_S], 'the top row: the sub-tools (the active one named, 4.4) and the outliner')
+        self.assertEqual([it for it in sections[0][2][0]], self.tool._subtool_buttons(), 'the retired duplicate Outliner is not offered')
         menu = self.ops(d_items(self.tool, ctx))
         self.assertIn(('hairmesh.add_group', {}), menu); self.assertIn(('prop', 'conv_dev'), menu); self.assertIn(('hairmesh.export_project', {}), menu)
         self.assertEqual([it[2] for it in d_items(self.tool, ctx) if it[0] == 'op' and it[1] == 'hairmesh.live_rebuild'], ['Rebuild Live Preview'], 'icon-only buttons get their long name in the list')

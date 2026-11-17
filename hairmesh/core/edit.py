@@ -92,8 +92,10 @@ def newAnchor(P, pos):
 
 def isVisible(P, it):
     # port of isVisible (hair-modeler.clean.html:742) without isoKept: isolation is view state the port leaves to Blender
+    if getattr(P, '_native_root_hidden', False):
+        return False
     while it is not None:
-        if not it.visible:
+        if not it.visible or getattr(it, '_native_hidden', False):
             return False
         it = P.parentOf(it)
     return True

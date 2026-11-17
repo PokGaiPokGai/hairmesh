@@ -1362,7 +1362,7 @@ def rebuild(context, root, P=None):
             if ob.name != name and bpy.data.objects.get(name) is None:   # (a name still held: the last loop below, or never when it is not ours)
                 ob.name = name
             naming.rename_data(ob, name)
-            ob.hide_viewport = not (grp is None or edit.isVisible(P, grp))
+            ob.hide_viewport = False                               # native collection visibility owns group visibility
             if root.name not in _painting:
                 _paint_clear(ob.data)                               # (colors that came back with an undo, or in a file saved with the brush on)
             out[gid] = ob
@@ -1431,7 +1431,7 @@ def rebuild(context, root, P=None):
             print(f'HairMesh live preview: the mesh of group {name!r} failed: {e!r}')
             if ob is not None and ob.data is not None and SHOWN_KEY in ob.data:
                 del ob.data[SHOWN_KEY]
-        ob.hide_viewport = not (grp is None or edit.isVisible(P, grp))
+        ob.hide_viewport = False                                   # native collection visibility owns group visibility
         out[gid] = ob
     for key, ob in existing.items():                                # groups that lost their last wall
         me = ob.data
@@ -1533,9 +1533,14 @@ def _reset_caches():
 
 @persistent
 def _on_undo(*_args):
+    from . import native_groups
     _reset_caches()
     _paint_stale.update(_painting)
-    _warm()
+    native_groups.undo_restore = True
+    try:
+        _warm()
+    finally:
+        native_groups.undo_restore = False
 
 
 def _warm():
@@ -1608,9 +1613,22 @@ def _on_import(context, *_args):
     session.adopt_imported([it.id for it in context.import_items if isinstance(it.id, bpy.types.Object)])
 
 
+@persistent
+def _on_save(*_args):
+    """Persist native collection edits before saving, without another undo operator."""
+    for root in [o for o in bpy.data.objects if session.is_root(o)]:
+        try:
+            P = session.get_project(root)
+            if getattr(P, '_native_changed', False):
+                session.save_project(root, P)
+        except Exception as e:
+            errorlog.record('handler: save native collection changes')
+            print('HairMesh: could not save native collection changes:', repr(e))
+
+
 def _handler_lists():
     h = bpy.app.handlers
-    return ((h.undo_post, _on_undo), (h.redo_post, _on_undo), (h.load_post, _on_load), (h.blend_import_post, _on_import))
+    return ((h.undo_post, _on_undo), (h.redo_post, _on_undo), (h.load_post, _on_load), (h.blend_import_post, _on_import), (h.save_pre, _on_save))
 
 
 def register():

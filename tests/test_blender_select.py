@@ -266,7 +266,7 @@ class TestContextMenus(unittest.TestCase):
         from hairmesh.blender import tool
         return TestContextMenus.ops([it for _t, _i, rows in tool.popup_sections(context) for row in rows for it in row])
 
-    MENU = ('wm.call_panel', {'name': 'HAIRMESH_PT_popup', 'keep_open': True})
+    MENU = ('wm.call_panel', {'name': 'HAIRMESH_PT_popup', 'keep_open': False})
 
     def test_without_a_project(self):
         pie = self.tool.pie_items(bpy.context)
@@ -282,7 +282,7 @@ class TestContextMenus(unittest.TestCase):
         sections = self.tool.popup_sections(bpy.context)
         self.assertEqual([s[0] for s in sections], ['Sub-tool', 'Selection', 'Modifiers', 'Conversion', 'Viewport', 'Project'])
         self.assertEqual([it[1] for it in sections[0][2][0][:5]], ['SELECT', 'DRAW', 'SCISSORS', 'GUIDES', 'CROWN'], 'the sub-tool buttons, one row (4.2: Guides; 4.3: Crown)')
-        self.assertEqual(sections[0][2][0][7], self.tool.OUTLINER_OP_S, 'and the outliner')
+        self.assertNotIn(self.tool.OUTLINER_OP_S, sections[0][2][0], 'native Outliner replaces the duplicate manager')
         popup = self.popup(bpy.context)
         self.assertIn(('hairmesh.new_project', {}), popup); self.assertIn(('hairmesh.import_project', {}), popup)
         self.assertNotIn(('prop', 'drag_on_head'), popup)   # (a checkbox since lot 1.2b)
@@ -327,7 +327,9 @@ class TestContextMenus(unittest.TestCase):
             self.assertIn(('hairmesh.delete_selected', {'keep_shape': False}), where); self.assertIn(('hairmesh.delete_selected', {'keep_shape': True}), where)
             self.assertIn(('prop', 'anchor_smooth'), where)
             self.assertNotIn(('hairmesh.reverse_curves', {}), where); self.assertNotIn(('prop', 'curve_round'), where)
-            self.assertIn(self.MENU, where) if where is pie else self.assertIn(('wm.call_panel', {'name': 'HAIRMESH_PT_outliner', 'keep_open': True}), where)   # the outliner is one click away (U1)
+            if where is pie:
+                self.assertIn(self.MENU, where)
+            self.assertNotIn(('wm.call_panel', {'name': 'HAIRMESH_PT_outliner', 'keep_open': True}), where)
         self.assertEqual(len(self.tool.pie_items(bpy.context)), 8)
         items = self.tool.pie_items(bpy.context)
         self.assertEqual(items[3][0], 'box', 'the N slot: a box with the label and the Smoothness slider')

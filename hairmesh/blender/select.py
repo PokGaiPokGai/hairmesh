@@ -5,6 +5,7 @@ kept as JSON in Scene.hairmesh (sel_curves, sel_anchors), so it is saved with th
 operator loads it, changes it through the Selection's rules and stores it back; the draw handler and the panels read
 it. Anchors and curves are looked up in the project of the scene's root."""
 import json
+import bpy
 
 from ..core.selection import Selection
 from . import session
@@ -12,6 +13,9 @@ from . import session
 
 def load(hm):
     """Scene.hairmesh -> Selection (ids as stored; prune(P) drops what the model no longer has)."""
+    root = session.find_root(bpy.context)
+    if hm.sel_project and (root is None or hm.sel_project != session._uid_key(root)):
+        return Selection()
     try:
         items = json.loads(hm.sel_curves or '[]'); anchors = json.loads(hm.sel_anchors or '[]')
     except ValueError:
@@ -21,6 +25,8 @@ def load(hm):
 
 def store(hm, sel):
     hm.sel_curves = json.dumps(list(sel.items)); hm.sel_anchors = json.dumps(list(sel.anchors))
+    root = session.find_root(bpy.context)
+    hm.sel_project = session._uid_key(root) if root is not None else ''
 
 
 def current(context):
@@ -43,7 +49,8 @@ def anchors_of(P, sel):
 def has_any(hm):
     """anything of the HairMesh selected: anchors or items (curves, walls, groups…) — what G / R / S and the gizmo
     act on (3.8d)"""
-    return (hm.sel_anchors or '[]') != '[]' or (hm.sel_curves or '[]') != '[]'
+    sel = load(hm)
+    return bool(sel.anchors or sel.items)
 
 
 def gizmo_targets(P, sel):
@@ -111,5 +118,5 @@ def target_group(P, sel):
 def redraw(context):
     screen = context.screen
     for area in screen.areas if screen is not None else ():
-        if area.type == 'VIEW_3D':
+        if area.type in {'VIEW_3D', 'PROPERTIES'}:
             area.tag_redraw()

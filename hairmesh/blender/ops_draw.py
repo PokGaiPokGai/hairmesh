@@ -18,7 +18,7 @@ import time
 from types import SimpleNamespace
 
 import bpy
-from bpy.props import IntProperty, StringProperty
+from bpy.props import BoolProperty, IntProperty, StringProperty
 from mathutils import Vector
 
 from ..core import edit, freehand, lockdraw as LD, rib as RB
@@ -58,10 +58,11 @@ from .pick import head_visible, model_cam, model_ray  # noqa: E402,F401
 
 
 def target_group(context, P):
-    """targetGroup (6748): the group of the last selected item (a selected group itself), else the root level. Since
-    15/10/2026 (U1) the selection holds groups too, chosen in the HairMesh Outliner; the active collection does not
-    count any more (it stood for the selected group from 3.2 to 3.6)."""
-    return select.target_group(P, select.load(context.scene.hairmesh).prune(P))
+    """Drawing follows the active native collection, independently of curve selection."""
+    from . import native_groups
+    root = session.find_root(context)
+    g = native_groups.active_group(context, root, P)
+    return g.id if g is not None else None
 
 
 def born(context, a):
@@ -82,6 +83,7 @@ class HAIRMESH_OT_draw_curve(bpy.types.Operator):
     points_json: StringProperty(name='Points', description='Non-modal form: a JSON list of [x, y, z] points in the model space (tests, scripts)', default='', options={'HIDDEN', 'SKIP_SAVE'})
     stroke_json: StringProperty(name='Stroke', description='Non-modal form of a Freehand stroke: a JSON {"pts": [[x, y, z]...], "normals": [[x, y, z] or null...]} on the surface, in the model space (tests, scripts)', default='', options={'HIDDEN', 'SKIP_SAVE'})
     group: IntProperty(name='Group', description='Non-modal form: the group id the curve goes into (-1: the active collection)', default=-1, options={'HIDDEN', 'SKIP_SAVE'})
+    create_collection: BoolProperty(name='Create Source Collection', description='Create a source collection for a completed root-level stroke; viewport drawing enables this automatically', default=False, options={'HIDDEN', 'SKIP_SAVE'})
     lock_json: StringProperty(name='Lock', description='Non-modal form of the Lock mode: a JSON {"anchors": [ids selected before], "width": px, "pixel": model units per pixel, "view": [x, y, z] the view direction} (tests, scripts)', default='', options={'HIDDEN', 'SKIP_SAVE'})
     stroke = None                                                   # the Freehand's stroke in course (core/freehand.py); None: Anchors, or no stroke
 
@@ -98,6 +100,7 @@ class HAIRMESH_OT_draw_curve(bpy.types.Operator):
             return {'PASS_THROUGH'}
         self.root = session.find_root(context)
         self.P = session.get_project(self.root)
+        self.create_collection = True
         if hm.draw_mode == 'FREEHAND':
             return self._stroke_start(context, event)
         from . import brush
@@ -280,7 +283,12 @@ class HAIRMESH_OT_draw_curve(bpy.types.Operator):
 
     def _done(self, context, c):
         hm = context.scene.hairmesh
+        from . import native_groups
+        if self.create_collection:
+            native_groups.finish_destination(context, self.root, self.P, c)
         session.save_project(self.root, self.P)
+        if c.parent is not None:
+            native_groups.activate(context, self.root, c.parent)
         hm.sel_curves = json.dumps([c.id]); hm.sel_anchors = '[]'  # the new curve is the selection (4656)
         from . import tool
         tool.show_selection(context)                                # (its sheet in sight under the Draw page: item 14 of lot 1.2c)
@@ -451,8 +459,8 @@ def target_menu_items(context):
     if not tree:
         return [('label', 'No groups', 'INFO')]
     cur = target_group(context, P)
-    return [('op', 'hairmesh.select', '(root level)' + ('  ●' if cur is None else ''), 'OUTLINER_COLLECTION', {'deselect_all': True}),
-            *(('op', 'hairmesh.select', '    ' * depth + g.name + ('  ●' if g.id == cur else ''), 'OUTLINER_COLLECTION', {'item': g.id}) for g, depth in tree)]
+    return [('op', 'hairmesh.draw_in_collection', '    ' * depth + g.name, 'OUTLINER_COLLECTION', {'group': g.id})
+            for g, depth in tree]
 
 
 class HAIRMESH_MT_draw_target(bpy.types.Menu):
@@ -471,7 +479,7 @@ class HAIRMESH_MT_draw_target(bpy.types.Menu):
             draw_item(self.layout, hm, item)
 
 
-def draw_tool_rows(context, P, room):
+def draw_tool_rows(context, P, room, *, show_group=True):
     """The Draw page of the D (the Selection tab, before the selection): where the next curve goes, with Change Group
     (dimmed with no group to pick) beside it, and how its anchors are born, as buttons (G6); the mode, and what only Freehand reads when it is on (G4)"""
     from .tool import APART, GAP, align_fields, buttons, cols_fit, dim, enum, field, fitted, item_need, text, why_or_slot
@@ -483,9 +491,11 @@ def draw_tool_rows(context, P, room):
     change = ('menu', HAIRMESH_MT_draw_target.bl_idname, 'Change Group', 'OUTLINER_COLLECTION', *dim(bool(P.groups())))
     born, mode = enum('draw_anchors'), enum('draw_mode')
     per = max(item_need(context, born) / 2, item_need(context, mode) / 3)   # (one width for every button of the two rows: Sharp ends where Freehand does — the owner's call on the capture)
-    rows = [[fitted(context, 'New Curves Go To', where, APART, (item_need(context, change), [change]))], [GAP],
-            [fitted(context, 'New Anchors', born, width=2 * per)],
-            [fitted(context, 'Mode', mode, width=3 * per)]]
+    anchors = [fitted(context, 'New Anchors', born, width=2 * per)]
+    rows = [[fitted(context, 'Mode', mode, width=3 * per)]]
+    if show_group:
+        rows = [[fitted(context, 'New Curves Go To', where, APART, (item_need(context, change), [change]))],
+                [GAP], anchors] + rows
     if context.scene.hairmesh.draw_mode == 'FREEHAND':
         root = session.find_root(context)
         on = root is not None and head_shown(root, P)
@@ -497,6 +507,9 @@ def draw_tool_rows(context, P, room):
         rows += [[GAP], [field('Width', ('prop', 'lock_width', ''))],
                  [field('Starts', ('label', lock_start_text(P, select.current(context)[2]), 'NONE'))]]
     rows = align_fields(rows)
+    if not show_group:
+        from .tool import block
+        return rows + [block('sidebar_draw_options', 'Drawing Options', 'PREFERENCES', [anchors], False)]
     if not cols_fit(context, rows[0][0][1], room):                  # (a long group name: the line as a paragraph, never cut, Change Group under it)
         rows[0:1] = [[text(f'New Curves Go To: {where[1]}', where[2])], [buttons(context, change)]]
     return rows

@@ -91,9 +91,8 @@ TOOL_ITEMS = (
     ('hairmesh.parent_to_last', {'type': 'P', 'value': 'PRESS'}, {}),                         # P: into the group selected last (parentSelection, 12058)
     ('hairmesh.unparent', {'type': 'P', 'value': 'PRESS', 'shift': True}, {}),                # Shift+P: out of the groups (unparentSelection, 12066)
     ('hairmesh.pie', {'type': 'RIGHTMOUSE', 'value': 'PRESS', 'shift': True}, {}),               # Shift+RMB: the context pie ("HairMesh Pie"; 1.1f: our operator keeps the place it opened, for Detect Fill Outline Here)
-    ('wm.call_panel', {'type': 'D', 'value': 'PRESS'}, {'name': 'HAIRMESH_PT_popup', 'keep_open': True}),   # D: the HairMesh Menu pop-up (the key HardOps / BoxCutter open their main menu with; "HairMesh Menu" in the keymap list)
+    ('wm.call_panel', {'type': 'D', 'value': 'PRESS'}, {'name': 'HAIRMESH_PT_popup', 'keep_open': False}),  # D: quick actions
     ('wm.call_menu_pie', {'type': 'Q', 'value': 'PRESS'}, {'name': 'HAIRMESH_MT_subtools'}),  # Q: the sub-tool pie (over HardOps's Q, which lives in the 3D View keymap: the tool keymap comes first)
-    ('wm.call_panel', {'type': 'O', 'value': 'PRESS'}, {'name': 'HAIRMESH_PT_outliner', 'keep_open': True}),   # O: the HairMesh Outliner pop-up (U1, 15/10/2026; over Blender's proportional-editing toggle while the tool is active; "HairMesh Outliner" in the keymap list)
 )
 # Only while the tool is active, in every region of the 3D View (the viewport AND the sidebar with the N panel): the
 # "3D View Generic" keymap, which the sidebar region consults too, where the tool keymap is the viewport's alone. The

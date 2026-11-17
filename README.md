@@ -38,11 +38,13 @@ Blender does not update it by itself: to update, download the new zip and instal
 
 1. Select the head mesh. In Object Mode, press **Shift+Alt+H** to turn the tool on, then create a New Project: the
    active mesh becomes the head.
-2. Press **D** for the HairMesh Menu, **Q** for the sub-tools, **O** for the project's Outliner.
-3. Create a group, pick Draw and click over the head to place a curve. Draw a second one beside it.
-4. Select both curves, press **Shift+right-click** and choose Walls / Lock > Create Wall: the wall between them is a
-   lock.
-5. Press Convert, then Confirm, to turn the locks into a mesh.
+2. Press **D → Draw Lock**. Finish a stroke with Enter; the first completed stroke creates a source collection.
+3. Edit the selected source in **Properties → Modifiers → HairMesh → Shape**. Drawing settings live in **N → HairMesh**.
+4. Use Blender's **Outliner** for collection organization. The active collection supplies the drawing and output destination.
+5. Choose **Generate Mesh → Keep Mesh** in Mesh Output. The editable Lock or Profile remains intact.
+
+This branch uses the [native workflow guide / 原生工作流指南](docs/native-workflow.zh-CN.md).
+The original two-curve wall workflow remains available for detailed topology work.
 
 The [Getting started](docs/getting-started.md) page walks through it step by step.
 

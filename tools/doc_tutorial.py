@@ -37,7 +37,7 @@ STEPS = (
     ('draw', 'Press 2 and draw two curves side by side', 'TWO', ('gs-draw', 'area')),
     ('select-curves', 'Esc to Select, click one curve, Shift+click the other, Shift+RMB', 'ESC', ('gs-wall-pie', 'pie')),
     ('wall', 'Walls / Lock > Create Wall', None, ('gs-wall', 'area')),
-    ('preview', 'D > Conversion > Convert: the pending preview', None, ('gs-preview', 'area')),
+    ('preview', 'Properties > Modifiers > HairMesh > Mesh Output > Generate Mesh', None, ('gs-preview', 'area')),
     ('confirmed', 'Confirm', None, ('gs-confirmed', 'area')),
     ('live', 'Live: the walls and curves again', None, ('gs-live', 'area')),
     ('baked', 'Baked: the converted meshes again', None, None),     # (the view Confirm leaves: the image is gs-confirmed)
@@ -45,8 +45,8 @@ STEPS = (
 # the images of the other pages, after the tutorial, in the Live view: (name, the key that opens it, the pie measured)
 PAGE_SHOTS = (
     ('subtool-pie', 'Q', 'subtools'),                               # tools.md: the Q pie, nothing selected
-    ('menu', 'D', None),                                            # tools.md: the HairMesh Menu, the two curves selected
-    ('outliner', 'O', None),                                        # workflow.md: the HairMesh Outliner
+    ('menu', 'D', None),                                            # tools.md: quick actions, the two curves selected
+    ('outliner', None, None),                                       # workflow.md: Blender's native Outliner
 )
 
 

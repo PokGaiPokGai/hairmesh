@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Riel
-"""The project kept in the .blend (phase 3): Text datablocks are the source of truth, a core Project in memory is
-the working copy every operator reads and writes.
+"""The editable source graph lives in .blend Text datablocks. Native Collections
+own group names, hierarchy, lifetime and visibility; native_groups projects those
+edits into the working model before an operator reads it. Operators and save_pre
+persist the result. Reading and drawing never write collection changes back.
 
 Datablocks (D7 of docs/fase-3-plano-ciclo-nativo.md):
   hairmesh/<name>.json         the project as the .hairmesh file, minus the head's source file (and minus thumb / refs,
@@ -72,7 +74,8 @@ def _sha(text):
 def _key(text, root):
     """the cache key of a root's model: its text, its pending conversion and the tokens of its meshes' data (all
     undone together; an operation may change the meshes alone)"""
-    return (_sha(text), root.get('hairmesh_conv') or '', root.get('hairmesh_mesh_tokens') or '')
+    from . import native_groups
+    return (_sha(text), root.get('hairmesh_conv') or '', root.get('hairmesh_mesh_tokens') or '', native_groups.signature(root))
 
 
 def _set_text(txt, content):
@@ -115,7 +118,7 @@ def _rejoin(src, stored):
 def _new_text(name, content):
     txt = bpy.data.texts.new(name)
     _set_text(txt, content)
-    txt.use_fake_user = True                                        # survives even with no object pointing at it
+    # The root owns an ID reference; deleting it releases the text normally.
     return txt
 
 
@@ -157,6 +160,8 @@ def _refer(root):
             root.pop(ref_key, None)
         elif root.get(ref_key) is not txt:
             root[ref_key] = txt
+        if txt is not None:
+            txt.use_fake_user = False
     if root.get('hairmesh_self') != root.name:
         root['hairmesh_self'] = root.name
 
@@ -270,8 +275,12 @@ def save_project(root, proj, *, head=False):
     st = _state.get(root.name)
     if st is not None and st.get('P') is proj:
         st.pop('model_changed', None)                               # (4.1: what the row build changed is in this very write: live.save_model_changes has nothing left)
-    from . import meshes
+    from . import meshes, native_groups
+    native_groups.bind_duplicates(root, proj)
     meshes.deleted_by_user(root, proj)                              # (a converted mesh whose object Blender's delete removed: gone from the model too)
+    from . import native_groups, ops_groups
+    native_groups.detach_preserved_objects(root, proj)
+    ops_groups.sync_collections(bpy.context, root, proj)
     with slow.part('project text written'):
         text, payload, key, ext = _split(project_to_dict(proj, mesh_data=False))
         _set_text(txt, text)
@@ -341,6 +350,8 @@ def _parse(root, txt, text, h):
         proj.conv = None
     from ..core.crowntool import recordSym
     recordSym(proj)                                                 # (4.3: a model read again is the state after a frame: the next crownSymSync compares with it)
+    from . import native_groups
+    native_groups.project(root, proj)
     _cache[root.name] = (txt.name, h, proj)
     return proj
 
@@ -374,7 +385,7 @@ def sync(root, proj):
 def forget(root_name=None):
     """Drops the cache (all of it, or one root's): tests and file reloads."""
     if root_name is None:
-        _cache.clear(); _state.clear(); _current.clear(); _saved.clear(); _mesh_written.clear(); _uid.clear(); _frame.clear()
+        _cache.clear(); _state.clear(); _current.clear(); _focus.clear(); _saved.clear(); _mesh_written.clear(); _uid.clear(); _frame.clear()
     else:
         _cache.pop(root_name, None); _state.pop(root_name, None); _saved.pop(root_name, None); _mesh_written.pop(root_name, None)
         for k in [k for k, v in _current.items() if v == root_name]:
@@ -497,12 +508,12 @@ def roots_in(scene):
 
 
 _current = {}                                                       # scene name -> the root last found through the active / selected objects
+_focus = {}                                                         # scene name -> last native object/collection focus, not saved data
 
 
 def find_root(context):
-    """The HairMesh root Empty the user means: the active object or one of its parents, else a selected object or
-    one of its parents, else (several roots in the scene) the root found that way the last time in this scene,
-    else the only root in the scene.
+    """Follow the most recently changed native object or collection focus, then
+    keep that project across redraws. Selection IDs carry their project owner.
 
     The active object is taken from the view layer as well as from the context: inside a 3D View (the draw handler,
     the tool header, the D pop-up) the context reports no active object while that object is hidden in the viewport,
@@ -513,14 +524,37 @@ def find_root(context):
     scene = context.scene
     vl = getattr(context, 'view_layer', None)
     seen = set()
+    object_root = None
     for ob in [context.active_object, vl.objects.active if vl is not None else None, *getattr(context, 'selected_objects', [])]:
         while ob is not None and ob.name not in seen:
             seen.add(ob.name)
             if is_root(ob) and ob.name in scene.objects:            # (3.8a: a root of another scene is not this scene's project)
-                _current[scene.name] = ob.name
-                return ob
+                object_root = ob
+                break
             ob = ob.parent
+        if object_root is not None:
+            break
     roots = roots_in(scene)
+    from . import native_groups
+    active_col = vl.active_layer_collection.collection if vl is not None else None
+    collection_root = next((r for r in roots
+                            if (top := native_groups.root_collection(r)) is not None
+                            and (active_col == top or active_col in top.children_recursive
+                                 or any(col == active_col for col, _parent in native_groups.collections(r).values()))), None)
+    focus = (object_root.name if object_root else None, active_col.as_pointer() if active_col else None)
+    previous = _focus.get(scene.name)
+    _focus[scene.name] = focus
+    # Clicking an Outliner collection does not change the active object. Follow
+    # whichever native focus changed, then keep that project across redraws.
+    if previous is None or (focus[0] != previous[0] and object_root is not None):
+        chosen = object_root or collection_root
+    elif focus[1] != previous[1] and collection_root is not None:
+        chosen = collection_root
+    else:
+        chosen = scene.objects.get(_current.get(scene.name, '')) or object_root or collection_root
+    if chosen is not None and is_root(chosen):
+        _current[scene.name] = chosen.name
+        return chosen
     if len(roots) == 1:
         _current[scene.name] = roots[0].name
         return roots[0]

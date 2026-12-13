@@ -7,7 +7,8 @@ try:
 except ImportError:
     bpy = None
 
-from tests.test_draw import CUBE_F, CUBE_V
+CUBE_V = [-1, -1, -1, 1, -1, -1, 1, 1, -1, -1, 1, -1, -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1]
+CUBE_F = [[4, 5, 6, 7], [1, 0, 3, 2], [5, 1, 2, 6], [0, 4, 7, 3], [7, 6, 2, 3], [0, 1, 5, 4]]
 
 
 @unittest.skipUnless(bpy, 'needs Blender')

@@ -63,6 +63,26 @@ def mesh_objects(root, clean=True):
     return out
 
 
+TINT_KEY = 'hairmesh_tint'                                          # the object colour the add-on gave a converted mesh (lot 1.3b, F2)
+WHITE = (1.0, 1.0, 1.0, 1.0)
+
+
+def object_tint(ob, P, m):
+    """the group's colour as the mesh object's colour (baseColor 862; Viewport Shading > Color > Object shows it), its
+    materials left the user's; a colour the user gave the object stays: only the one the add-on put is followed"""
+    from .live import base_color, group_tint
+    css = group_tint(P, m.parent)
+    want = (*base_color(css), 1.0) if css else WHITE
+    now = tuple(ob.color)
+    put = tuple(ob[TINT_KEY]) if TINT_KEY in ob else WHITE
+    if any(abs(a - b) > 1e-5 for a, b in zip(now, put)):
+        return                                                      # (the user's colour)
+    if any(abs(a - b) > 1e-6 for a, b in zip(now, want)):
+        ob.color = want
+    if TINT_KEY not in ob or any(abs(a - b) > 1e-6 for a, b in zip(put, want)):
+        ob[TINT_KEY] = list(want)
+
+
 def _material(name, color):
     m = bpy.data.materials.get(name)
     if m is None:
@@ -168,7 +188,8 @@ def sync(context, root, P, commit=True):
                 ob.show_wire = pend
                 ob.hide_select = pend                               # a preview is not a deliverable yet
                 ob['hairmesh_pending'] = pend
-            hide = not m.visible                                  # native collections own group visibility
+            object_tint(ob, P, m)
+            hide = not (m.visible and edit.isoKept(P, m))           # native collections own group visibility; isolate hides non-kept meshes
             if ob.hide_viewport != hide:
                 ob.hide_viewport = hide
             gid = m.parent if m.parent is not None else -1

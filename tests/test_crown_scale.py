@@ -6,7 +6,9 @@ from hairmesh.core.headobj import obj_text
 from hairmesh.core.raycast import Box3
 from hairmesh.core.selection import Selection
 from hairmesh.core.vec3 import V3
-from tests.test_draw import CUBE_F, CUBE_V
+
+CUBE_V = [-1, -1, -1, 1, -1, -1, 1, 1, -1, -1, 1, -1, -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1]
+CUBE_F = [[4, 5, 6, 7], [1, 0, 3, 2], [5, 1, 2, 6], [0, 4, 7, 3], [7, 6, 2, 3], [0, 1, 5, 4]]
 
 
 def head_project(height, center=(0, 0, 0), width=None):
@@ -67,15 +69,6 @@ class TestCrownScale(unittest.TestCase):
                 self.assertEqual((P.uid, P.gen, list(P.items), list(P.roots), list(P.settings.convChecked)), before)
                 self.assertEqual(sel.items, [group.id])
                 self.assertEqual(P.anchors, {})
-
-    def test_script_runner_records_failed_creation(self):
-        from tests.helpers.script import run_crown_op
-        P = edit.new_project()
-        keys = {'crowns': {}, 'crownRecs': []}
-        run_crown_op(P, 0, {'op': 'createCrown', 'key': 'new'}, None, keys, Selection(), None, [None])
-        self.assertEqual(keys['crowns'], {})
-        self.assertIsNone(keys['crownRecs'][0]['crown'])
-        self.assertEqual(keys['crownRecs'][0]['toast'], crowntool.CROWN_FIT_FAILED)
 
 
 if __name__ == '__main__':

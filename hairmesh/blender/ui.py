@@ -80,7 +80,9 @@ class HAIRMESH_OT_open_sidebar(bpy.types.Operator):
 VIEWPORT_ACTIONS = {
     'hairmesh.brush', 'hairmesh.profile_editor', 'hairmesh.rib_convert',
     'hairmesh.grab_anchors', 'hairmesh.rotate_anchors', 'hairmesh.scale_anchors',
+    'hairmesh.extrude_anchor', 'hairmesh.extrude_wall',
     'hairmesh.smooth_drag', 'hairmesh.add_extra', 'hairmesh.add_tips',
+    'hairmesh.add_evens', 'hairmesh.add_shells',
     'hairmesh.split_ends',
 }
 
@@ -524,6 +526,9 @@ class HAIRMESH_PT_group(bpy.types.Panel):
         header, more = layout.panel('hairmesh_collection_advanced', default_closed=True)
         header.label(text='Advanced')
         if more is not None:
+            color_row = more.row(align=True)
+            color_row.prop(hm, 'group_color', text='Group Color')
+            color_row.operator('hairmesh.clear_group_color', text='', icon='X')
             more.prop(hm, 'group_guides', text='Guide Display')
             more.prop(hm, 'group_container', text='Separate Children')
             more.prop(hm, 'group_loose', text='Show Unconnected Curves')

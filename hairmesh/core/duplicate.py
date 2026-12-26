@@ -141,7 +141,7 @@ def surfDirtyCurves(P, made):
     return list(out)
 
 
-def duplicateSelection(P, sel_items, sel_anchors):
+def duplicateSelection(P, sel_items, sel_anchors, *, id_map=None):
     """port of duplicateSelection (hair-modeler.clean.html:14132), the data part. `sel_items` = S.sel (ids),
     `sel_anchors` = S.asel (ids, pick order). Returns (made, new_sel_items, new_sel_anchors): the copies of the top
     items, the new S.sel (their ids) and the new S.asel (the copy's anchors, so the gizmo moves the copy right away);
@@ -203,6 +203,7 @@ def duplicateSelection(P, sel_items, sel_anchors):
     def copy(it, parent, after):
         if it.type == 'group':
             n = addItem(P, 'group', parent)
+            imap[it.id] = n.id
             n.color = it.color; n.expanded = it.expanded; n.sym = dict(it.sym) if it.sym else None; n.guides = it.guides or 'auto'
             n.conv = dict(it.conv) if it.conv else None; n.labels = dict(it.labels) if it.labels else None; n.guidesOff = bool(it.guidesOff)
             place(n, after); n.name = it.name + ' copy'; n.visible = it.visible
@@ -252,7 +253,7 @@ def duplicateSelection(P, sel_items, sel_anchors):
                 # copies would be two meshes of one group shown together
                 return None
             # (the same data object, as the original's `data: it.data`; setItemObj is the Blender side's)
-            n = addItem(P, 'mesh', parent, {'data': it.data, 'pending': False, 'srcSurfs': list(it.srcSurfs), 'symBaked': it.symBaked, 'smoothN': bool(it.smoothN), 'token': it.token})   # smoothN: 1.0.2 (12589)
+            n = addItem(P, 'mesh', parent, {'data': it.data, 'pending': False, 'srcSurfs': list(it.srcSurfs), 'srcCrowns': list(it.srcCrowns), 'srcProcedural': list(it.srcProcedural), 'symBaked': it.symBaked, 'smoothN': bool(it.smoothN), 'token': it.token})   # copies retain their original source references, like copied walls
         elif it.type == 'crown':
             n = addItem(P, 'crown', parent, {'part': it.part, 'low': it.low, 'p': {**it.p, 'sym': None}, 'dirty': True}); new_crowns.append(n)
         elif it.type == 'xmod' and it.mesh is not None:             # a mesh modifier: copied with its mesh when that is copied too
@@ -295,6 +296,12 @@ def duplicateSelection(P, sel_items, sel_anchors):
             n.mask = {imap.get(int(cid), cid): list(W) for cid, W in o.mask.items()}
     for s in new_surfs:
         s.a = imap.get(s.a, s.a); s.b = imap.get(s.b, s.b)
+    for nid in imap.values():
+        m = P.items[nid]
+        if m.type == 'mesh':
+            m.srcSurfs = [imap.get(i, i) for i in m.srcSurfs]
+            m.srcCrowns = [imap.get(i, i) for i in m.srcCrowns]
+            m.srcProcedural = [imap.get(i, i) for i in m.srcProcedural]
     for t in new_tubes:
         t.src = imap.get(t.src, t.src)
     for g in new_guides:
@@ -324,4 +331,6 @@ def duplicateSelection(P, sel_items, sel_anchors):
     for c in P.curves():
         c.dirty = True
     P.gen += 1; P.rev += 1
+    if id_map is not None:
+        id_map.update(imap)
     return made, [n.id for n in made], [n.id for n in new_anchors]

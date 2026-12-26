@@ -313,23 +313,13 @@ a simple tube pulled over that stretch, shown as a cyan stocking. **Back to Pain
 ![The HairMesh Menu on the Selection tab, two curves selected](img/menu.png)
 <!-- claims menu: selected_curves=2 subtool=SELECT -->
 
-Press **D**. The top row has the sub-tools, the HairMesh Outliner, and **Undo** / **Redo** (Ctrl+Z does not reach
-Blender while a pop-up is open). The tabs on the left:
+In this branch **D** contains complete quick actions: Draw Lock, Draw Locks In, New Collection and Draw,
+Generate Mesh and Edit Shape. Choosing a drawing collection immediately activates Draw Lock and closes the menu.
 
-- **Selection:** the page of the active sub-tool (Draw, Scissors, Guides, Crown, Brush, Edges) and the sheet of what
-  is selected: anchors, curves, a wall, a group, a guide, a crown, a mesh. With nothing selected: **New Group**.
-- **Modifiers:** Profile, Extra and Topology.
-- **Conversion:** the ticked groups, the sliders, **Convert**, **Confirm**, **Cancel**, **Live**, **Baked**.
-- **Viewport:** **Live Preview** (with **Rebuild Live Preview** beside it: it rebuilds the walls' preview now),
-  **Drag on Head**, **X-Ray**, **Anchors** and **Curves** (an eye and an opacity each: hidden, none is drawn or
-  clicked, the selected ones neither), **Isolate**, **Group**, **With Head** and **Solo**, and **Guide Opacity**.
-- **Project:** the project's file, **Set Head**, **Save** / **Save As...**, **Import...**, **New...**, **Migrate Hair
-  from .hairmesh...**.
-
-The **?** below the tabs shows the How To of the current sub-tool or page; click it for the full text.
-
-Settings are grouped in blocks you can open and close. A dimmed control explains why in its tooltip, or in the **i** at
-the right of its block's title.
+Persistent editing lives in **Properties → Modifiers → HairMesh**. **N → HairMesh** shows the active drawing tool and **Display** controls (Live Preview, Drag on Head, X-Ray, Anchors/Curves eye & opacity, Isolate/Solo, Guide Opacity).
+Native Ctrl+Z / Ctrl+Shift+Z and numeric Reset to Default Value work in Properties. See the
+[native workflow guide](native-workflow.zh-CN.md) for the current UI map; older location references elsewhere
+in this upstream tool reference are historical.
 
 The same menu is in **Object > HairMesh** as a plain list, and many sheets are in the **HairMesh** tab of the sidebar
 (N).
@@ -525,10 +515,12 @@ Live / Baked switch to show (no converted mesh yet), and it is the last item of 
 confirmation pie opens with **Cancel** at the west and **Fill the Highlighted Outline** at the east, and filling is
 one undo step. The outline goes away however the pie closes.
 
-## The HairMesh Outliner (O)
+## Native Outliner
 
-Press **O** for the project tree: head, groups, curves, walls and everything else, with eyes, curves mode, colors and
-conversion ticks. It is where you select a group. See [Workflow](workflow.md#groups-and-the-outliner).
+The separate HairMesh Outliner and its O shortcut are retired. Blender Collections own source group organization.
+Select non-object source elements from **Properties → Shape**. See the [native workflow guide](native-workflow.zh-CN.md).
+
+The following list records the old UI for readers of upstream tutorials; it is not the optimized branch's interface:
 
 - **The bar:** the name field of the selected item (type to rename it), **Expand / Collapse All**, **Reveal in
   HairMesh Outliner** (opens the groups down to the selected item), **Move Up** and **Move Down** (one row among the items

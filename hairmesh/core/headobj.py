@@ -10,21 +10,18 @@ from .js import js_or
 from .model import SceneState
 from .vec3 import Vec3
 
-_WS = re.compile(r'\s+')
-
-
 def parseOBJ(text):
     # port of parseOBJ (hair-modeler.clean.html:3169). Returns (v: flat [x, y, z, ...], faces: [[i, j, k, ...]]).
     v, faces = [], []
     for line in text.split('\n'):
         t = line.strip()
         if t.startswith('v '):
-            p = _WS.split(t)
+            p = t.split()
             v.append(float(p[1])); v.append(float(p[2])); v.append(float(p[3]))
         elif t.startswith('f '):
             nv = len(v) // 3
             f = []
-            for s in _WS.split(t)[1:]:
+            for s in t.split()[1:]:
                 i = int(s.split('/')[0])
                 f.append(nv + i if i < 0 else i - 1)
             if len(f) >= 3:
@@ -36,6 +33,10 @@ def obj_sets(text):
     """the texture sets of an OBJ head, one per material slot in the order its faces first use them (headFromOBJ,
     hair-modeler.clean.html:3660-3681: bySlot keyed by each face's material; 'Default' for faces before any usemtl):
     [{'name'}]. Only what normLook reads (the names)."""
+    # Blender's generated OBJ contains only vertices and plain index faces.
+    # A single valid face establishes the only possible material in this case.
+    if 'usemtl ' not in text and re.search(r'(?m)^f \d+ \d+ \d+', text):
+        return [{'name': 'Default'}]
     mats, slots, cur = [], [], -1
     for line in text.split('\n'):
         t = line.strip()
@@ -45,7 +46,7 @@ def obj_sets(text):
                 mats.append(n)
             cur = mats.index(n)
         elif t.startswith('f '):
-            if len(_WS.split(t)[1:]) >= 3 and cur not in slots:   # (parseOBJ keeps faces of 3+ corners)
+            if cur not in slots and len(t.split()) >= 4:          # (parseOBJ keeps faces of 3+ corners)
                 slots.append(cur)
     return [{'name': 'Default' if m < 0 else mats[m]} for m in slots]
 
@@ -99,10 +100,13 @@ def fit_to_box(v):
         # (a head without vertices: an empty box's getCenter is (0, 0, 0), not the start-up frame's; the original's yRef
         # would be box.max.y = -Infinity there, kept at 1 here as before 4.1 — a case no real head reaches)
         return SceneState(center=Vec3())
-    xs = [float32(x) for x in v[0::3]]
-    ys = [float32(y) for y in v[1::3]]
-    zs = [float32(z) for z in v[2::3]]
-    return box_frame((min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs)))
+    # Float32 rounding is monotone. Only the six bounds need conversion.
+    mn, mx = [], []
+    for axis in range(3):
+        coords = v[axis::3]
+        mn.append(float32(min(coords)))
+        mx.append(float32(max(coords)))
+    return box_frame(mn, mx)
 
 
 def box_frame(mn, mx):
@@ -130,5 +134,10 @@ def obj_text(v, faces):
     for i in range(0, len(v), 3):
         out.append(f'v {v[i]!r} {v[i + 1]!r} {v[i + 2]!r}')
     for f in faces:
-        out.append('f ' + ' '.join(str(i + 1) for i in f))
+        if len(f) == 3:
+            out.append(f'f {f[0]+1} {f[1]+1} {f[2]+1}')
+        elif len(f) == 4:
+            out.append(f'f {f[0]+1} {f[1]+1} {f[2]+1} {f[3]+1}')
+        else:
+            out.append('f ' + ' '.join(str(i + 1) for i in f))
     return '\n'.join(out) + '\n'

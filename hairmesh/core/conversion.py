@@ -30,7 +30,7 @@ from .curves import rebuildCurve
 from .hairmesh_io import defaultStep
 from .rowbase import settings_conv
 
-SOURCE_TYPES = ['surface', 'curve', 'guide', 'crown']               # what Convert hides (startConversion 10021)
+SOURCE_TYPES = ['surface', 'curve', 'guide', 'crown', 'tube']        # includes editable Profile sweeps
 
 
 def new_token():
@@ -39,6 +39,10 @@ def new_token():
 
 def meshes(P):
     return [it for it in P.items.values() if it.type == 'mesh']
+
+
+def source_ids(mesh):
+    return [*mesh.srcSurfs, *mesh.srcCrowns, *mesh.srcProcedural]
 
 
 def _build(P, mesh, T, crown_data):
@@ -60,12 +64,12 @@ def startConversion(P, T, crown_data=None, reuse=None, replace=True):
             return (P.conv['entries'] if P.conv else []), e.value
 
 
-def startConversionSteps(P, T, crown_data=None, reuse=None, replace=True):
+def startConversionSteps(P, T, crown_data=None, reuse=None, replace=True, gids=None):
     """startConversion one mesh at a time (a generator, for the modal's progress): yields (index, count, mesh)
     after each mesh is made; P.conv is set when it ends, and the generator returns the original's toast when nothing
     was converted. T may be a callable (built lazily, after the first yield: the modal says "building the row tables"
     meanwhile)."""
-    gids = [i for i in P.settings.convChecked if i in P.items]
+    gids = [i for i in (P.settings.convChecked if gids is None else gids) if i in P.items]
     if not gids:
         return 'Tick the groups to convert'
     if P.conv:
@@ -74,15 +78,16 @@ def startConversionSteps(P, T, crown_data=None, reuse=None, replace=True):
         if c.dirty:
             rebuildCurve(P, c)
     checked = set(gids)
-    plan = [(gid, CV.collect(P, gid, checked, ['surface']), CV.collect(P, gid, checked, ['crown'])) for gid in gids]
-    plan = [x for x in plan if x[1] or x[2]]
+    from .procedural import sources
+    plan = [(gid, CV.collect(P, gid, checked, ['surface']), CV.collect(P, gid, checked, ['crown']), sources(P, gid, checked)) for gid in gids]
+    plan = [x for x in plan if x[1] or x[2] or x[3]]
     conv = {'entries': [], 'hidden': [], 'replaced': [], 'shown': []}
     old = [m for m in meshes(P) if not m.pending] if replace else []
     yield (0, len(plan), None)
     if callable(T):
         T = T()
-    for n, (gid, surfs, crs) in enumerate(plan):
-        mesh = edit.addItem(P, 'mesh', gid, {'pending': True, 'srcSurfs': [s.id for s in surfs], 'srcCrowns': [k.id for k in crs]})
+    for n, (gid, surfs, crs, procedural) in enumerate(plan):
+        mesh = edit.addItem(P, 'mesh', gid, {'pending': True, 'srcSurfs': [s.id for s in surfs], 'srcCrowns': [k.id for k in crs], 'srcProcedural': [it.id for it in procedural]})
         mesh.name = P.items[gid].name + ' mesh'
         got = reuse(mesh) if reuse is not None else None
         if got is not None:
@@ -135,8 +140,8 @@ def replacedBy(P, m, entries):
     es = [P.items[i] for i in entries if i in P.items]
     if m.parent in {e.parent for e in es}:
         return True
-    alive = [s for s in m.srcSurfs or () if s in P.items]
-    covered = {s for e in es for s in e.srcSurfs}
+    alive = [s for s in source_ids(m) if s in P.items]
+    covered = {s for e in es for s in source_ids(e)}
     return bool(alive) and covered.issuperset(alive) and convertedHere(P, m)
 
 
@@ -155,10 +160,10 @@ def convertedHere(P, m):
     duplicated), none of which it converted; the group the walls were moved out of has none left."""
     if m.parent is None:
         return True
-    walls = [P.items[s] for s in m.srcSurfs or () if s in P.items]
+    walls = [P.items[s] for s in source_ids(m) if s in P.items]
     if not walls or any(_in_tree(P, w, m.parent) for w in walls):
         return True
-    return not any(_in_tree(P, s, m.parent) for s in P.surfaces())
+    return not any(_in_tree(P, s, m.parent) for s in [*P.surfaces(), *P.tubes(), *(c for c in P.curves() if c.rib)])
 
 
 def regenConversion(P, T, crown_data=None, only=None):
@@ -195,15 +200,15 @@ def adoptions(P):
     replaced = [P.items[i] for i in c.get('replaced') or () if i in P.items]
     out = {}
     for e in entries:                                               # (two passes: every mesh of the same group first,
-        mine = set(e.srcSurfs or ())                                # the one sharing the most walls with it; a tie, the first)
+        mine = set(source_ids(e))                                  # prefer the output sharing the most authored sources
         same = [r for r in replaced if r.parent == e.parent and r.id not in out.values()]
         if same:
-            out[e.id] = max(same, key=lambda r: len(mine.intersection(r.srcSurfs or ()))).id
+            out[e.id] = max(same, key=lambda r: len(mine.intersection(source_ids(r)))).id
     for r in replaced:
         if r.id in out.values():
             continue
-        alive = [s for s in r.srcSurfs or () if s in P.items]
-        e = next((e for e in entries if e.id not in out and alive and set(e.srcSurfs or ()).issuperset(alive)), None)
+        alive = [s for s in source_ids(r) if s in P.items]
+        e = next((e for e in entries if e.id not in out and alive and set(source_ids(e)).issuperset(alive)), None)
         if e is not None:
             out[e.id] = r.id
     return out
@@ -256,7 +261,7 @@ def cancelConversion(P):
     back = []
     for iid in c.get('shown') or ():
         it = P.items.get(iid)
-        if it is not None and not any(P.items.get(s) is not None and edit.eyesOpen(P, P.items[s]) for s in [*(it.srcSurfs or ()), *(it.srcCrowns or ())]):
+        if it is not None and not any(P.items.get(s) is not None and edit.eyesOpen(P, P.items[s]) for s in source_ids(it)):
             back.append(it)
     for it in back:
         it.visible = True
@@ -324,6 +329,9 @@ def meshSignature(P, mesh, grid_rev):
     wall id -> what the grid was computed from, by content: blender/live.py's grid_fp) and with what crownData reads
     for its crowns (crownSignature; lot 1.1e, issue #5: such a mesh had no signature and was rebuilt at every
     update). None when it cannot be said (a wall without a grid revision): rebuild."""
+    if mesh.srcProcedural:
+        from .procedural import signature
+        return signature(P, mesh)
     walls = []
     live = []
     for iid in mesh.srcSurfs:
@@ -362,7 +370,7 @@ def meshSources(P, mesh, owners=None):
     # (4.4, the owner's decision: the walls the mesh replaced — its srcSurfs — wherever they live now; a Shift+P took one
     # out of the converted group after the Confirm and Baked left it showing under the mesh: seed 3 of the stress)
     have = {h.id for h in out}
-    out += [P.items[s] for s in (mesh.srcSurfs or ()) if s not in have and s in P.items and P.items[s].type == 'surface']
+    out += [P.items[s] for s in source_ids(mesh) if s not in have and s in P.items and P.items[s].type in SOURCE_TYPES]
     return out
 
 

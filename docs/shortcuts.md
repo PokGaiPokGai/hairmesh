@@ -69,12 +69,11 @@ The Action column is the name in the list of shortcuts in the preferences.
 | Shift+RMB | Any sub-tool | HairMesh Pie | Open the pie |
 | D | Any sub-tool | HairMesh Menu | Open the pop-up |
 | Q | Any sub-tool | HairMesh Sub-tool Pie | Open the pie |
-| O | Any sub-tool | HairMesh Outliner | Open the pop-up |
 | 4 | Any sub-tool | HairMesh Guides Sub-tool | Guides: guide lines — drag a line across curves, place a NURBS disc or draw one with the pencil |
 | 5 | Any sub-tool | HairMesh Crown Sub-tool | Crown: place the whorl on the head, the parting, the connector and the crown curves |
 | M | Any sub-tool | HairMesh Brush Sub-tool | Brush: move, smooth, inflate or shrink the anchors under a circle |
 | V | Any sub-tool | HairMesh Edges Sub-tool | Edges: pick edges of a converted mesh and turn the path into curves |
-| 6 | Any sub-tool | HairMesh Modifiers Tab | Open the HairMesh Menu on the Modifiers tab: Profile, Extra and Topology, with any sub-tool |
+| 6 | Any sub-tool | HairMesh Modifiers | Open HairMesh in Properties to edit the selected modifier |
 
 Over the viewport and the sidebar (N):
 

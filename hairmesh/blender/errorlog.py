@@ -22,7 +22,7 @@ HEAD = '=== '
 MAX_SAME = 3
 _same = {}
 _hook = [None]                                                      # the sys.excepthook found when installed
-HERE = os.sep + 'hairmesh' + os.sep
+HERE = tuple(os.sep + 'hairmesh' + os.sep + part + os.sep for part in ('blender', 'core'))
 
 
 def record(where, exc=None):
@@ -52,7 +52,8 @@ def record(where, exc=None):
 
 def _ours(tb):
     while tb is not None:
-        if HERE in tb.tb_frame.f_code.co_filename:
+        filename = tb.tb_frame.f_code.co_filename
+        if any(part in filename for part in HERE) or filename.endswith(os.sep + 'hairmesh' + os.sep + '__init__.py'):
             return True
         tb = tb.tb_next
     return False

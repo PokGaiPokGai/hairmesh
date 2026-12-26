@@ -15,6 +15,9 @@ from . import session
 
 def load(hm):
     """Scene.hairmesh -> Selection (ids as stored; prune(P) drops what the model no longer has)."""
+    root = session.find_root(bpy.context)
+    if hm.sel_project and (root is None or hm.sel_project != session._uid_key(root)):
+        return Selection()
     try:
         items = json.loads(hm.sel_curves or '[]'); anchors = json.loads(hm.sel_anchors or '[]')
     except ValueError:
@@ -35,6 +38,8 @@ FOLLOW = []                                                         # (lot 1.3b:
 
 def store(hm, sel):
     hm.sel_curves = json.dumps(list(sel.items)); hm.sel_anchors = json.dumps(list(sel.anchors))
+    root = session.find_root(bpy.context)
+    hm.sel_project = session._uid_key(root) if root is not None else ''
     for f in FOLLOW:
         f(bpy.context, sel)
 
@@ -59,7 +64,8 @@ def anchors_of(P, sel):
 def has_any(hm):
     """anything of the HairMesh selected: anchors or items (curves, walls, groups…) — what G / R / S and the gizmo
     act on (3.8d)"""
-    return (hm.sel_anchors or '[]') != '[]' or (hm.sel_curves or '[]') != '[]'
+    sel = load(hm)
+    return bool(sel.anchors or sel.items)
 
 
 def gizmo_targets(P, sel):
@@ -162,5 +168,5 @@ def finish(context, root, P, sel, report, msg, touch=None, rebuild=True):
 def redraw(context):
     screen = context.screen
     for area in screen.areas if screen is not None else ():
-        if area.type == 'VIEW_3D':
+        if area.type in {'VIEW_3D', 'PROPERTIES'}:
             area.tag_redraw()

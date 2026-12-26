@@ -128,8 +128,10 @@ def headShown(P):
 def eyesOpen(P, it):
     """ours (lot 1.3b): isVisible without the isolation — the eyes up the tree alone, for the code of ours that writes
     the eyes from what is shown (conversion.cancel: what Convert hid comes back) and must never read a view state"""
+    if getattr(P, '_native_root_hidden', False):
+        return False
     while it is not None:
-        if not it.visible:
+        if not it.visible or getattr(it, '_native_hidden', False):
             return False
         it = P.parentOf(it)
     return True
@@ -150,13 +152,13 @@ def tintOf(P, it):
 HEAD_STEP = 0.02876                                                 # port of HEAD_STEP (hair-modeler.clean.html:4774): loop step / head height of the Wolfcut example
 
 
-def set_head(P, name, src):
+def set_head(P, name, src, *, geometry=None):
     """port of makeHeadItem + setHead (hair-modeler.clean.html:3804-3817), the data part: the head gets the next id,
     `src` is the file itself ({ ext, text } or { ext, b64 }) and the scene scale comes from its bounding box
     (fitToBox, 6288), which also makes every curve and surface dirty. An empty scene (nothing but maybe an old head)
     takes the loop step from the head's height (S.step = S.headH * HEAD_STEP); a scene with something in it keeps its
     step."""
-    geo = head_geometry(M.Head(id=0, name=name, src=src))
+    geo = geometry if geometry is not None else head_geometry(M.Head(id=0, name=name, src=src))
     if geo is None or not geo[0]:
         raise ValueError('No geometry in the file')                 # setHead: toast('No geometry in the file')
     empty = not any(it.type != 'head' for it in P.items.values())   # (the port keeps the head out of P.items)
@@ -305,7 +307,7 @@ class DrawState:
     msg: str | None = None
 
 
-def head_trimesh(P):
+def head_trimesh(P, *, geometry=None):
     """The head as the three.js mesh the original raycasts (headFromOBJ, 3184): Float32 positions, faces fanned
     into triangles, front faces only (MeshStandardMaterial's default side). Memoised per head on the project."""
     key = (id(P.head), P.head.id if P.head else None)
@@ -313,12 +315,19 @@ def head_trimesh(P):
     if memo is not None and memo[0] == key:
         return memo[1]
     mesh = None
-    geo = head_geometry(P.head)
+    geo = geometry if geometry is not None else head_geometry(P.head)
     if geo:
         v, faces = geo
-        pos = [V3(float32(v[i]), float32(v[i + 1]), float32(v[i + 2])) for i in range(0, len(v), 3)]
+        # Set Head supplies the exact Blender float32 coordinates used for its OBJ.
+        if geometry is not None:
+            pos = [V3(v[i], v[i + 1], v[i + 2]) for i in range(0, len(v), 3)]
+        else:
+            pos = [V3(float32(v[i]), float32(v[i + 1]), float32(v[i + 2])) for i in range(0, len(v), 3)]
         idx = []
         for f in faces:
+            if len(f) == 3:
+                idx.extend(f)
+                continue
             for k in range(1, len(f) - 1):
                 idx.extend((f[0], f[k], f[k + 1]))
         mesh = TriMesh(pos, idx, FrontSide)
@@ -327,6 +336,7 @@ def head_trimesh(P):
 
 
 _raycaster = Raycaster()                                            # the module-level `raycaster` of the original (5172)
+head_picker = None  # Optional Blender backend. NotImplemented requests the portable exact path.
 
 
 def pickHead(P, ray):
@@ -334,6 +344,10 @@ def pickHead(P, ray):
     mesh = head_trimesh(P)
     if mesh is None:
         return None
+    if head_picker is not None:
+        hit = head_picker(mesh, ray)
+        if hit is not NotImplemented:
+            return hit
     _raycaster.set(ray.origin, ray.direction)
     hits = _raycaster.intersectObject(mesh)
     return hits[0] if hits else None

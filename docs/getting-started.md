@@ -1,5 +1,9 @@
 # Getting Started
 
+For this optimized branch, begin with the [native workflow guide / 原生工作流指南](native-workflow.zh-CN.md).
+It supports drawing a Lock and generating its mesh directly. The tutorial below remains a reference for
+the more explicit two-curve Wall construction; historical D-tab/O-menu locations are superseded by that guide.
+
 This page takes you from a fresh install to your first converted lock: two curves on a head, a wall between them,
 and a clean quad mesh.
 

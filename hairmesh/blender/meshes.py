@@ -189,7 +189,7 @@ def sync(context, root, P, commit=True):
                 ob.hide_select = pend                               # a preview is not a deliverable yet
                 ob['hairmesh_pending'] = pend
             object_tint(ob, P, m)
-            hide = not edit.isVisible(P, m)
+            hide = not (m.visible and edit.isoKept(P, m))           # native collections own group visibility; isolate hides non-kept meshes
             if ob.hide_viewport != hide:
                 ob.hide_viewport = hide
             gid = m.parent if m.parent is not None else -1
@@ -312,7 +312,7 @@ _recent = {}                                                        # root name 
 
 
 def _recent_key(m, sig):
-    return (m.parent, tuple(m.srcSurfs or ()), tuple(m.srcCrowns or ()), sig)
+    return (m.parent, tuple(CONV.source_ids(m)), sig)
 
 
 def remember(root, P, ms):
@@ -490,7 +490,7 @@ def reuser(root, P):
         sigs = signatures(root, P)
         sig = CONV.meshSignature(P, new, rev)
         for old in by_group.get(new.parent, ()):
-            if sig is not None and old.srcSurfs == new.srcSurfs and list(old.srcCrowns or ()) == list(new.srcCrowns or ()) and sigs.get(old.token) == sig:
+            if sig is not None and CONV.source_ids(old) == CONV.source_ids(new) and sigs.get(old.token) == sig:
                 stats['reused'] += 1
                 return old.data, old.symBaked, old.token
         got = _recent.get(root.name, {}).get(_recent_key(new, sig)) if sig is not None else None
@@ -509,7 +509,7 @@ def banner(P):
         return None
     if P.conv:
         n = len(P.conv['entries'])
-        return (f'CONVERSION PREVIEW · {n} mesh{"" if n == 1 else "es"} (orange) · Confirm or Cancel: D > Conversion', 'preview')
+        return (f'CONVERSION PREVIEW · {n} mesh{"" if n == 1 else "es"} (orange) · Confirm or Cancel: D or Mesh Output', 'preview')
     ms = CONV.meshes(P)
     if not ms:
         return None
@@ -517,7 +517,7 @@ def banner(P):
     n = len(ms)
     what = f'{n} converted mesh{"" if n == 1 else "es"}'
     if view == 'baked':
-        return (f'BAKED · {what} shown, walls and curves hidden · Live: D > Conversion', 'baked')
+        return (f'BAKED · {what} shown, walls and curves hidden · Live: D or Mesh Output', 'baked')
     if view == 'live':
-        return (f'LIVE · {what} hidden · Baked: D > Conversion', 'live')
-    return (f'{what}, some shown · Live / Baked: D > Conversion', 'live')
+        return (f'LIVE · {what} hidden · Baked: D or Mesh Output', 'live')
+    return (f'{what}, some shown · Live / Baked: D or Mesh Output', 'live')

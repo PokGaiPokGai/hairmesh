@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Riel
-"""Builds the Blender view of a project: a root Empty (carries the scale), a collection tree mirroring the groups,
-one Curve object per curve, the head as a Mesh, and the project as Text datablocks (the source of truth, see
-session.py).
-
-Everything created here can be regenerated from the Text datablocks; phase 3 adds the way back (objects -> model)."""
+"""Import a source graph into Blender: root transform, native Collections,
+optional curve objects, head mesh, and owned Text datablocks. After import,
+Collections own group organization; they are not disposable generated views.
+The editable shared-anchor graph remains in the project text (session.py).
+"""
 import os
 
 import bpy
@@ -37,6 +37,7 @@ def make_root(context, name, proj, *, scale=1.0):
     root['hairmesh_source'] = proj.name
     root['hairmesh_scale'] = scale
     root['hairmesh_model_scale'] = proj.S.scale
+    root['hairmesh_native_groups'] = '[]'
     session.bind(root, proj, txt, head_txt)
     root_col.objects.link(root)
     return root, root_col
@@ -142,4 +143,6 @@ def build_project(context, proj, *, scale=1.0, curve_mode='BEZIER', import_head=
             root_col.objects.link(head)
             root['hairmesh_head'] = head.name
             stats['head'] = True
+    from . import native_groups
+    native_groups.bind(root, proj)
     return root, stats

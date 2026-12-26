@@ -2,9 +2,10 @@
 # Copyright (C) 2026 Riel
 """The add-on's shortcuts: what they are by default, where they are registered, and how the user's copies are found.
 
-Three keymaps, all in the add-on keyconfig (wm.keyconfigs.addon), so Blender mirrors them into the user keyconfig
+Four keymaps, all in the add-on keyconfig (wm.keyconfigs.addon), so Blender mirrors them into the user keyconfig
 (wm.keyconfigs.user), where every edit the user makes lives and is saved with the preferences:
   - '3D View' (always on): Shift+Alt+H toggles the tool.
+  - 'Mesh' (native mesh edit mode): Ctrl+Shift+C copies the selection to HairMesh curves.
   - '3D View Tool: Object, HairMesh' (only while the tool is active, with priority over the 3D View keymap): the
     tool's own keys, from the D3 table of docs/fase-3-plano-ciclo-nativo.md (O since the UI review of 15/10/2026).
     bpy.utils.register_tool creates this keymap itself, from the WorkSpaceTool's bl_keymap, in the add-on keyconfig.
@@ -18,6 +19,10 @@ from .props import ready_subtools as _ready_subtools
 TOOL_ID = 'hairmesh.tool'
 TOOL_LABEL = 'HairMesh'
 GLOBAL_KM = '3D View'
+MESH_KM = 'Mesh'
+MESH_ITEMS = (
+    ('hairmesh.mesh_to_curve', {'type': 'C', 'value': 'PRESS', 'ctrl': True, 'shift': True}, {}),
+)
 TOOL_KM = f'3D View Tool: Object, {TOOL_LABEL}'                     # the name register_tool gives it (ToolSelectPanelHelper._km_action_simple)
 
 # (operator, event, operator properties). Always on, in the 3D View keymap.
@@ -87,6 +92,7 @@ TOOL_ITEMS = (
     # gizmo, on E since 3.8b, went to W (Move in Maya, Unity and Unreal; next to E)
     ('hairmesh.extrude_anchor', {'type': 'E', 'value': 'PRESS'}, {}),                         # E: HairMesh Extrude Curve (else Blender's E)
     ('hairmesh.extrude_wall', {'type': 'E', 'value': 'PRESS'}, {}),                           # E with a wall (or its two curves) selected and no anchor (lot 1.4c, phase 2b): thicken its lock; the two polls exclude each other
+    ('hairmesh.focus_drag', {'type': 'W', 'value': 'PRESS', 'shift': True}, {}),
     ('hairmesh.gizmo_move', {'type': 'W', 'value': 'PRESS'}, {}),                             # W: the Move gizmo on the selection (again: off)
     ('hairmesh.gizmo_rotate', {'type': 'NONE', 'value': 'PRESS'}, {}),                        # (no key yet: R is Blender's rotate)
     ('hairmesh.gizmo_scale', {'type': 'NONE', 'value': 'PRESS'}, {}),                         # (no key yet: T is Blender's toolbar)
@@ -103,9 +109,8 @@ TOOL_ITEMS = (
     ('hairmesh.parent_to_last', {'type': 'P', 'value': 'PRESS'}, {}),                         # P: into the group selected last (parentSelection, 12058)
     ('hairmesh.unparent', {'type': 'P', 'value': 'PRESS', 'shift': True}, {}),                # Shift+P: out of the groups (unparentSelection, 12066)
     ('hairmesh.pie', {'type': 'RIGHTMOUSE', 'value': 'PRESS', 'shift': True}, {}),               # Shift+RMB: the context pie ("HairMesh Pie"; 1.1f: our operator keeps the place it opened, for Detect Fill Outline Here)
-    ('wm.call_panel', {'type': 'D', 'value': 'PRESS'}, {'name': 'HAIRMESH_PT_popup', 'keep_open': True}),   # D: the HairMesh Menu pop-up (the key HardOps / BoxCutter open their main menu with; "HairMesh Menu" in the keymap list)
+    ('hairmesh.show_focus', {'type': 'D', 'value': 'PRESS'}, {}),  # D: beside the selection
     ('wm.call_menu_pie', {'type': 'Q', 'value': 'PRESS'}, {'name': 'HAIRMESH_MT_subtools'}),  # Q: the sub-tool pie (over HardOps's Q, which lives in the 3D View keymap: the tool keymap comes first)
-    ('wm.call_panel', {'type': 'O', 'value': 'PRESS'}, {'name': 'HAIRMESH_PT_outliner', 'keep_open': True}),   # O: the HairMesh Outliner pop-up (U1, 15/10/2026; over Blender's proportional-editing toggle while the tool is active; "HairMesh Outliner" in the keymap list)
 )
 # Only while the tool is active, in every region of the 3D View (the viewport AND the sidebar with the N panel): the
 # "3D View Generic" keymap, which the sidebar region consults too, where the tool keymap is the viewport's alone. The
@@ -144,8 +149,8 @@ def register():
     kc = wm.keyconfigs.addon
     if kc is None:
         return
-    for km_name, items in ((GLOBAL_KM, GLOBAL_ITEMS), (GENERIC_KM, GENERIC_ITEMS)):
-        km = kc.keymaps.new(name=km_name, space_type='VIEW_3D')
+    for km_name, items in ((GLOBAL_KM, GLOBAL_ITEMS), (GENERIC_KM, GENERIC_ITEMS), (MESH_KM, MESH_ITEMS)):
+        km = kc.keymaps.new(name=km_name, space_type='EMPTY' if km_name == MESH_KM else 'VIEW_3D')
         for idname, event, props in items:
             kmi = km.keymap_items.new(idname, **event)
             for k, v in props.items():
@@ -187,7 +192,7 @@ def _find_all(km, idname, props):
 
 
 # the items without which the tool does nothing a user would notice: the click of Select and the D (the HairMesh Menu)
-SILENT_WITHOUT = (('hairmesh.select', {}), ('wm.call_panel', {'name': 'HAIRMESH_PT_popup'}))
+SILENT_WITHOUT = (('hairmesh.select', {}), ('hairmesh.show_focus', {}))
 
 
 def tool_keys_off(context=None):
@@ -222,7 +227,7 @@ def user_items(kc=None):
     wm = bpy.context.window_manager
     kc = kc or wm.keyconfigs.user
     out = []
-    for km_name, items in ((GLOBAL_KM, GLOBAL_ITEMS), (TOOL_KM, TOOL_ITEMS), (GENERIC_KM, GENERIC_ITEMS)):
+    for km_name, items in ((GLOBAL_KM, GLOBAL_ITEMS), (TOOL_KM, TOOL_ITEMS), (GENERIC_KM, GENERIC_ITEMS), (MESH_KM, MESH_ITEMS)):
         km = kc.keymaps.get(km_name)
         # defaults with the same operator and properties (3 and K both call hairmesh.subtool_scissors) share the
         # candidates: the ones still on their default key are paired first, the rest in keymap order
@@ -246,7 +251,7 @@ def user_items(kc=None):
 
 def set_active(which, on):
     """Enables / disables the user's copies: which = 'global' | 'tool' (the tool keymap and the sidebar's F2)."""
-    names = {GLOBAL_KM} if which == 'global' else {TOOL_KM, GENERIC_KM}
+    names = {GLOBAL_KM, MESH_KM} if which == 'global' else {TOOL_KM, GENERIC_KM}
     for km, kmi, (name, *_rest) in user_items():
         if kmi is not None and name in names:
             kmi.active = bool(on)
@@ -263,7 +268,7 @@ def restore_defaults():
     if km is not None:
         km.restore_to_default()
     missing = []
-    for shared in (GLOBAL_KM, GENERIC_KM):                          # the shared keymaps: only our items are touched, item by item
+    for shared in (GLOBAL_KM, GENERIC_KM, MESH_KM):                 # the shared keymaps: only our items are touched, item by item
         km = kc.keymaps.get(shared)
         for _km, kmi, (name, idname, event, props) in user_items(kc):
             if name != shared:
@@ -283,7 +288,7 @@ def restore_defaults():
         for k, v in props.items():
             setattr(kmi.properties, k, v)
     wm.keyconfigs.update()                                          # diffs recomputed: restored items read as unmodified right away
-    return [d for km_, kmi, d in user_items(kc) if kmi is None and d[0] in (GLOBAL_KM, GENERIC_KM)]
+    return [d for km_, kmi, d in user_items(kc) if kmi is None and d[0] in (GLOBAL_KM, GENERIC_KM, MESH_KM)]
 
 
 def event_label(event):

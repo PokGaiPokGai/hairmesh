@@ -391,10 +391,10 @@ def reveal_why(P):
         return 'Nothing of the HairMesh is hidden'
     meshes = [it for it in held if it.type == 'mesh']
     if meshes and len(meshes) == len(held):
-        return 'What Live / Baked hides stays with its buttons: Baked shows the meshes (D > Conversion)'
+        return 'What Live / Baked hides stays with its buttons: Baked shows the meshes (D or Mesh Output)'
     if not meshes:
-        return 'What Live / Baked hides stays with its buttons: Live shows the walls and curves (D > Conversion)'
-    return 'What Live / Baked hides stays with its buttons (D > Conversion)'
+        return 'What Live / Baked hides stays with its buttons: Live shows the walls and curves (D or Mesh Output)'
+    return 'What Live / Baked hides stays with its buttons (D or Mesh Output)'
 
 
 def _unselected(P, keep):
@@ -1225,12 +1225,52 @@ class HAIRMESH_PT_outliner(bpy.types.Panel):
         draw_outliner(self.layout, context, UNITS_X)
 
 
+class HAIRMESH_PT_workspace(bpy.types.Panel):
+    """Persistent HairMesh editing controls."""
+    bl_space_type = 'PROPERTIES'
+    bl_region_type = 'WINDOW'
+    bl_context = 'modifier'
+    bl_label = 'HairMesh'
+
+    @classmethod
+    def poll(cls, context):
+        if not owner.visible(context):
+            return False
+        # Pinned data must belong to the active project before exposing its selection controls.
+        pinned = context.space_data.pin_id if context.area and context.area.type == 'PROPERTIES' else None
+        if pinned is None:
+            return True
+        root = session.find_root(context)
+        obj = pinned if isinstance(pinned, bpy.types.Object) else None
+        while obj is not None:
+            if obj == root:
+                return True
+            obj = obj.parent
+        return False
+
+    def draw(self, context):
+        root = session.find_root(context)
+        if root is None:
+            self.layout.operator('hairmesh.new_project', text='New Project...', icon='ADD')
+            self.layout.operator('hairmesh.import_project', text='Import .hairmesh...', icon='IMPORT')
+        else:
+            _, P, sel = select.current(context)
+            if P is not None:
+                item = select.last_item(P, sel)
+                who = f'{len(sel.anchors)} 个锚点' if sel.anchors else item.name if item else '未选择元素'
+                self.layout.label(text=who, icon='RESTRICT_SELECT_OFF')
+                if P.conv:
+                    self.layout.label(text='正在预览 · 请保留或取消', icon='MESH_DATA')
+            self.layout.operator('hairmesh.open_sidebar', text='在视口中调整', icon='GREASEPENCIL')
+
+
 class HAIRMESH_PT_outliner_dock(bpy.types.Panel):
-    """The same tree at the top of the N tab"""
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = 'HairMesh'
-    bl_label = 'Outliner'
+    """The drawing group and collapsible project tree at the top of the sidebar."""
+    bl_space_type = 'PROPERTIES'
+    bl_region_type = 'WINDOW'
+    bl_context = 'modifier'
+    bl_parent_id = 'HAIRMESH_PT_workspace'
+    bl_label = 'Work Group'
     bl_order = 0
 
     @classmethod
@@ -1238,11 +1278,26 @@ class HAIRMESH_PT_outliner_dock(bpy.types.Panel):
         return session.find_root(context) is not None
 
     def draw(self, context):
-        draw_outliner(self.layout, context)
+        from .ops_draw import HAIRMESH_MT_draw_target
+
+        _, P, sel = select.current(context)
+        if P is None:
+            self.layout.label(text='Project text unreadable', icon='ERROR')
+            return
+        gid = select.target_group(P, sel)
+        name = P.items[gid].name if gid is not None else 'Root Level'
+        self.layout.operator_context = 'INVOKE_REGION_WIN'
+        row = self.layout.row(align=True)
+        row.menu(HAIRMESH_MT_draw_target.bl_idname, text=name, icon='OUTLINER_COLLECTION')
+        row.operator('hairmesh.new_work_group', text='', icon='ADD')
+        header, tree = self.layout.panel('hairmesh_project_tree', default_closed=True)
+        header.label(text='Project Tree')
+        if tree is not None:
+            draw_outliner(tree, context)
 
 
 _CLASSES = (HAIRMESH_OT_hide_selected, HAIRMESH_OT_hide_unselected, HAIRMESH_OT_reveal_hidden, HAIRMESH_OT_select_item, HAIRMESH_OT_outliner_expand, HAIRMESH_OT_outliner_reveal, HAIRMESH_OT_toggle_visible, HAIRMESH_OT_toggle_guide_power,
-            HAIRMESH_OT_cycle_guides_mode, HAIRMESH_OT_outliner_move, HAIRMESH_OT_outliner_cut, HAIRMESH_OT_outliner_paste, HAIRMESH_OT_rename_item, HAIRMESH_PT_outliner, HAIRMESH_PT_outliner_dock)
+            HAIRMESH_OT_cycle_guides_mode, HAIRMESH_OT_outliner_move, HAIRMESH_OT_outliner_cut, HAIRMESH_OT_outliner_paste, HAIRMESH_OT_rename_item, HAIRMESH_PT_workspace)
 
 
 def register():

@@ -1,5 +1,11 @@
 # HairMesh
 
+**HairMesh 原生工作流定制版 1.2.0 · 中文教程**
+
+[快速指南](docs/native-workflow.zh-CN.md) · [入门教程](docs/getting-started.zh-CN.md) · [工作流程](docs/workflow.zh-CN.md) · [工具说明](docs/tools.zh-CN.md) · [快捷键](docs/shortcuts.zh-CN.md) · [问题排查](docs/troubleshooting.zh-CN.md)
+
+保留定制功能时，请使用此分支构建的扩展 ZIP。上游发行包使用相同的插件标识，直接安装可能覆盖定制版。
+
 ![HairMesh: stylized hair in Blender](docs/img/cover.png)
 
 HairMesh is a port of [Stylized HairMesh Creator](https://catarackta.netlify.app/) by **catarackta** to Blender, made
@@ -28,6 +34,8 @@ Some keys changed: see the [changelog](CHANGELOG.md).
 
 ## Install
 
+For this native-workflow build, install the ZIP built from this branch. The Releases link and online updates below install the upstream edition and can replace this build.
+
 1. Download `hairmesh-<version>.zip` from the [Releases](https://github.com/riel-gab/hairmesh/releases) page.
 2. In Blender, open Edit > Preferences > Get Extensions, open the drop-down menu at the top right, choose
    **Install from Disk** and pick the zip. Dragging the zip into the Blender window and confirming does the same.
@@ -41,13 +49,15 @@ Edit > Preferences > Get Extensions > Repositories (top right), select HairMesh,
 
 ## First steps
 
-1. Select the head mesh. In Object Mode, press **Shift+Alt+H** to turn the tool on, then create a New Project: the
-   active mesh becomes the head.
-2. Press **D** for the HairMesh Menu, **Q** for the sub-tools, **O** for the project's Outliner.
-3. Create a group, pick Draw and click over the head to place a curve. Draw a second one beside it.
-4. Select both curves, press **Shift+right-click** and choose Walls / Lock > Create Wall: the wall between them is a
-   lock.
-5. Press Convert, then Confirm, to turn the locks into a mesh.
+1. In Object Mode, select your head mesh. Press **Shift+Alt+H**, then **D → 从选中的头模开始**.
+2. Choose **D → 画发束**. Click along the centerline, then press **Enter**.
+3. Press **1** and pick a lock or one of its anchors. Press **Shift+W** to change width, then **T** to switch to twist. Click to accept or press **Esc** to restore.
+4. Select two plain curves and press **F** to create a wall. **Shift+W** adjusts its bulge. Scroll to adjust the number of segments.
+5. Use **D** for the current selection or **N → HairMesh** for the same controls in the sidebar. Press **6** for the complete settings.
+6. Choose **D → 生成…**. Confirm the collection and preview the mesh. Replacing a previous output offers to back up the old objects in the scene.
+
+This branch uses the [native workflow guide / 原生工作流指南](docs/native-workflow.zh-CN.md).
+The original two-curve wall workflow remains available for detailed topology work.
 
 The [Getting started](docs/getting-started.md) page walks through it step by step.
 

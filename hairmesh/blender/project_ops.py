@@ -15,7 +15,23 @@ from .coords import from_blender
 from .scene_build import make_root
 
 
-def head_obj_text(root, ob, depsgraph):
+def _head_faces(me):
+    """Read corner indices in bulk, retaining polygon order and Blender's loop boundaries."""
+    import numpy as np
+    n = len(me.polygons)
+    if not n:
+        return []
+    corners = np.empty(len(me.loops), dtype=np.int32)
+    me.loops.foreach_get('vertex_index', corners)
+    starts = np.empty(n + 1, dtype=np.int32)
+    me.polygons.foreach_get('loop_start', starts[:-1])
+    starts[-1] = len(corners)
+    if np.all(np.diff(starts) == starts[1]):
+        return corners.reshape(n, -1).tolist()
+    return [corners[i:j].tolist() for i, j in zip(starts, starts[1:])]
+
+
+def head_obj_text(root, ob, depsgraph, *, with_geometry=False):
     """The evaluated mesh of `ob` in the root's local space (the model's space, axis-swapped to the original's), as
     the OBJ text the original would have imported. Vertices are Blender floats (float32), written in their shortest
     form so both parsers read back the same doubles."""
@@ -27,10 +43,11 @@ def head_obj_text(root, ob, depsgraph):
         for vert in me.vertices:
             x, y, z = M @ vert.co
             v.extend(from_blender(x, y, z))
-        faces = [list(p.vertices) for p in me.polygons]
+        faces = _head_faces(me)
     finally:
         ob_eval.to_mesh_clear()
-    return obj_text(v, faces)
+    text = obj_text(v, faces)
+    return (text, v, faces) if with_geometry else text
 
 
 def parent_to_root(root, ob):
@@ -146,10 +163,16 @@ def set_head_object(context, root, proj, ob):
     of the root when it has no parent (parent_to_root); a previous head keeps its parent. On screen it follows the
     head's eye, which setHead turns on (lot 1.1e: with the eye off, the head object was left out of the viewport),
     and a previous head the eye had taken off the screen comes back (it is no longer the head: no eye hides it)."""
+    import numpy as np
+    from . import pick
     from .ops_outliner import head_eye
     eye_off = proj.head is not None and not proj.head.visible
-    text = head_obj_text(root, ob, context.evaluated_depsgraph_get())
-    head = edit.set_head(proj, ob.name + '.obj', {'ext': 'obj', 'text': text})
+    text, v, faces = head_obj_text(root, ob, context.evaluated_depsgraph_get(), with_geometry=True)
+    # The saved source stays standard OBJ. The picker and drift check can use
+    # its original mesh directly, avoiding repeated parses on the first stroke.
+    head = edit.set_head(proj, ob.name + '.obj', {'ext': 'obj', 'text': text}, geometry=(v, faces))
+    _model_head['head'] = (head, text, 'obj', np.asarray(v, dtype=np.float64).reshape(-1, 3))
+    pick.prepare_head(proj, (v, faces))
     prev = session.head_object(root)
     if prev is not None and prev != ob:
         for k in ('hairmesh_type', 'hairmesh_id'):

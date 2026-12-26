@@ -363,7 +363,7 @@ def _item_from_dict(o, proj):
     if t == 'mesh':
         d = o.get('data')
         data = M.MeshData(pos=[_v3(p) for p in d['pos']], faces=[list(f) for f in d['faces']]) if d else None
-        return M.MeshItem(**c, data=data, pending=bool(o.get('pending')), srcSurfs=list(o.get('srcSurfs') or []), srcCrowns=list(o.get('srcCrowns') or []), symBaked=bool(o.get('symBaked')),
+        return M.MeshItem(**c, data=data, pending=bool(o.get('pending')), srcSurfs=list(o.get('srcSurfs') or []), srcCrowns=list(o.get('srcCrowns') or []), srcProcedural=list(o.get('srcProcedural') or []), symBaked=bool(o.get('symBaked')),
                           smoothN=bool(o.get('smoothN')))
     return M.Item(**c)
 
@@ -501,6 +501,8 @@ def snapshot(proj, mesh_data=True):
                      pending=it.pending, srcSurfs=list(it.srcSurfs), srcCrowns=list(it.srcCrowns or []), symBaked=bool(it.symBaked))
             if it.smoothN:
                 o['smoothN'] = True                                 # 1.0.2 (1321)
+            if it.srcProcedural:
+                o['srcProcedural'] = list(it.srcProcedural)
         elif t == 'tube':
             o.update(src=it.src, profile=[list(q) for q in it.profile], p=dict(it.p))
             if it.profs is not None:

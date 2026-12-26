@@ -1,5 +1,9 @@
 # Workflow
 
+This is the upstream modeling reference. For the optimized branch's current UI locations, collection ownership
+and direct Lock/Profile output, use the [native workflow guide / 原生工作流指南](native-workflow.zh-CN.md).
+The old work-group tree, D tabs and O popup described below are retired in this branch.
+
 This page walks through the whole flow, task by task. New to HairMesh? Start with [Getting Started](getting-started.md).
 Keys are listed in [Shortcuts](shortcuts.md); the sub-tools are described in [Tools](tools.md).
 

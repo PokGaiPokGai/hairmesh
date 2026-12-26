@@ -10,6 +10,7 @@ The Blender projector reproduces toScreen with the region's perspective matrix: 
 same frame as event.mouse_region_x/y), z = clip z / w."""
 import math
 from math import hypot
+from weakref import WeakKeyDictionary
 
 import numpy as np
 
@@ -545,9 +546,6 @@ def tris_bvh(parts):
     return BVHTree.FromPolygons(verts.tolist(), np.arange(3 * n).reshape(n, 3).tolist(), all_triangles=True)
 
 
-_head_sight_bvh = {}                                                # id(head tri_arrays) -> (them, their BVHTree): Sight's head
-
-
 def bvh_first(bvh, o, d, front=False):
     """the nearest hit of BVHTree `bvh` on the ray o + t d (mathutils Vectors, d a unit vector): (t, triangle index)
     or None; with `front` only a face turned to the ray (ray_tris' front: the normal against d), the faces turned away
@@ -565,26 +563,118 @@ def bvh_first(bvh, o, d, front=False):
 
 
 _head_tris = {}                                                     # id(TriMesh) -> (the TriMesh, tri_arrays)
-_head_bvh = {}                                                      # id(TriMesh) -> (the TriMesh, mathutils BVHTree)
+_head_bvh = WeakKeyDictionary()  # One entry per bound TriMesh. Never put native BVHs in a copied project.
+
+
+def _head_index(tm, faces=None):
+    """A tree in project space, preserving the OBJ fan order and original triangle indices."""
+    from mathutils.bvhtree import BVHTree
+    from ..core.vec3 import V3
+    if tm is None or not tm.index:
+        return None
+    if tm in _head_bvh:
+        return _head_bvh[tm]
+    verts = [(p.x, p.y, p.z) for p in tm.pos]
+    if faces is None or not all(len(f) == 3 for f in faces):
+        it = iter(tm.index)
+        faces = list(zip(it, it, it))
+    try:
+        tree = BVHTree.FromPolygons(verts, faces, all_triangles=True)
+    except (ValueError, TypeError, RuntimeError, OverflowError):
+        errorlog.record('Head BVH')
+        _head_bvh[tm] = None
+        return None
+    coords = np.asarray(verts, dtype=np.float64)
+    lo, hi = coords.min(axis=0), coords.max(axis=0)
+    center = V3(*((lo+hi)*.5).tolist())
+    extent = float(np.linalg.norm(hi-lo))
+    eps = max(extent, float(np.abs(lo).max()), float(np.abs(hi).max()), 1e-12) * 5e-7
+    entry = tree, center, extent, eps
+    _head_bvh[tm] = entry
+    return entry
+
+
+def prepare_head(P, geometry):
+    """Seed the drawing and selection caches directly from the Set Head snapshot."""
+    from ..core import edit
+    tm = edit.head_trimesh(P, geometry=geometry)
+    _head_index(tm, geometry[1])
+
+
+def _pick_head(tm, ray, *, front=True, positive=False):
+    """Use Blender for the shortlist, then resolve edges with the original double precision ray.
+
+    Anchors allow a hit at the origin. Freehand and occlusion require t > 0.
+    NotImplemented asks the caller for its original unaccelerated query.
+    """
+    from ..core.raycast import Ray, triangleNormal
+    from ..core.vec3 import V3
+    if tm is None or not tm.index:
+        return None
+    entry = _head_index(tm)
+    if entry is None:
+        return NotImplemented
+    tree, center, extent, eps = entry
+    d = ray.direction.clone().normalize()
+    if not d.lengthSq():
+        return None
+    line = Ray(ray.origin, d)
+    direction = Vector((d.x, d.y, d.z))
+    # An orthographic ray may start a full clip distance away. Move the float
+    # query close to the head, retaining the unshifted ray for the final hit.
+    offset = max(0., center.clone().sub(ray.origin).dot(d) - extent - eps)
+    for _ in range(64):
+        start = line.at(offset, V3())
+        location, _, face, distance = tree.ray_cast(Vector((start.x, start.y, start.z)), direction)
+        if location is None:
+            return None
+        # A shared edge, coincident faces, or a very thin sheet may give
+        # several candidates. Preserve the first face in OBJ order on ties.
+        nearby = tree.find_nearest_range(location, eps)
+        ids = {face}
+        ids.update(h[2] for h in nearby)
+        best = None
+        for i in sorted(ids):
+            j = 3*i
+            a, b, c = (tm.pos[k] for k in tm.index[j:j+3])
+            point = line.intersectTriangle(a, b, c, front, V3())
+            if point is None:
+                continue
+            t = ray.origin.distanceTo(point)
+            if positive and t == 0.:
+                continue
+            if best is None or t < best['distance']:
+                best = dict(distance=t, point=point, normal=triangleNormal(a, b, c, V3()), faceIndex=i)
+        if best is not None:
+            return best
+        # A back face is transparent to drawing. Nearby front faces have
+        # already been checked so the step won't skip a thin sheet.
+        offset += distance + eps*.5
+    return NotImplemented
+
+
+def _head_distance(P, ray, front):
+    """Closest visible head surface for clicks and brush occlusion."""
+    from ..core import edit
+    hit = _pick_head(edit.head_trimesh(P), ray, front=front, positive=True)
+    if hit is not NotImplemented:
+        return hit['distance'] if hit else None
+    o, d = ray.origin, ray.direction
+    ht = head_tris(P)
+    h = ray_tris((o.x,o.y,o.z), (d.x,d.y,d.z), ht, front=front) if ht is not None else None
+    return h[0] if h is not None else None
 
 
 def head_nearest(P):
     """ours (lot 4.7b item 6: Alt in an anchor drag): p -> (the closest point of the head to a model-space point, its
     face's normal) as V3, or None — a BVH of the head's triangles (mathutils), kept with its TriMesh; None without a
     head"""
-    from mathutils.bvhtree import BVHTree
     from ..core import edit
     from ..core.vec3 import V3
-    tm = edit.head_trimesh(P)
-    if tm is None:
+    entry = _head_index(edit.head_trimesh(P))
+    if entry is None:
         return None
-    c = _head_bvh.get(id(tm))
-    if c is None or c[0] is not tm:
-        _head_bvh.clear()
-        idx = tm.index
-        c = (tm, BVHTree.FromPolygons([(p.x, p.y, p.z) for p in tm.pos], [idx[i:i + 3] for i in range(0, len(idx) - 2, 3)], all_triangles=True))
-        _head_bvh[id(tm)] = c
-    bvh = c[1]
+    bvh = entry[0]
 
     def nearest(p):
         loc, nor, _i, _d = bvh.find_nearest(Vector((p.x, p.y, p.z)))
@@ -798,9 +888,7 @@ def nearest_hits(context, root, P, ray, coord=None, head=True, sides=False):
     out['crown'] = crown_hits(root, P, o, d)
     out['topo'] = topo_hits(root, P, o, d)                          # (4.4: the Caps' and Fills' previews)
     if head and P.head is not None and P.head.visible and head_visible(root):
-        ht = head_tris(P)
-        h = ray_tris(o, d, ht, front=not sides or head_front_only(context)) if ht is not None else None
-        out['head'] = h[0] if h is not None else None
+        out['head'] = _head_distance(P, ray, not sides or head_front_only(context))
     return out
 
 
@@ -879,8 +967,11 @@ def brush_hit(context, root, P, ray, discs=()):
 
 
 def head_hit(P, ray):
-    """the head's front faces under the ray: (the point, the face's unit normal) in the model's space, or None; over
-    the cached arrays (the Freehand asks it at every move)"""
+    """The nearest front-facing head point and its unit normal for freehand strokes."""
+    from ..core import edit
+    hit = _pick_head(edit.head_trimesh(P), ray, positive=True)
+    if hit is not NotImplemented:
+        return (hit['point'], hit['normal']) if hit else None
     import numpy as np
     from ..core.vec3 import V3
     ht = head_tris(P)
@@ -987,7 +1078,7 @@ class Occluder:
             self.starts, self.ends, self.wid = starts, ends, wid
         else:
             self.starts = None
-        self.head = head_tris(P) if P.head is not None and P.head.visible and head_visible(root) else None
+        self.head = edit.head_trimesh(P) if P.head is not None and P.head.visible and head_visible(root) else None
         self.head_front = head_front_only(context)                 # (lot 1.4c: both sides, as Blender draws the head)
         from ..core import groups as G
         from . import select
@@ -1054,9 +1145,9 @@ class Occluder:
             if h is not None and (best is None or h[0] < best[0]):
                 best = (h[0], 'disc', g.id)
         if self.head is not None:
-            h = ray_tris(o, d, self.head, front=self.head_front)
-            if h is not None and (best is None or h[0] < best[0]):
-                best = (h[0], 'head', None)
+            t = _head_distance(self.P, ray, self.head_front)
+            if t is not None and (best is None or t < best[0]):
+                best = (t, 'head', None)
         return best
 
     def own(self, L, h):
@@ -1142,13 +1233,8 @@ class Sight:
         for kind, kid, t in o.surfs:
             parts.append(t); kinds += [kind] * len(t[2]); ids += [kid] * len(t[2])
         self.bvh = tris_bvh(parts); self.kinds = kinds; self.ids = ids
-        self.head_bvh = None
-        if o.head is not None:
-            c = _head_sight_bvh.get(id(o.head))
-            if c is None or c[0] is not o.head:
-                _head_sight_bvh.clear()
-                c = (o.head, tris_bvh([o.head])); _head_sight_bvh[id(o.head)] = c
-            self.head_bvh = c[1]
+        entry = _head_index(o.head)
+        self.head_bvh = entry[0] if entry is not None else None
         self.memo = {}
 
     def first(self, ray):
@@ -1222,7 +1308,6 @@ class Sight:
 def clear_caches():
     """the click's arrays kept across files (a new file, the add-on off): dropped"""
     _conv_tris.clear(); _head_tris.clear(); _conv_box.clear(); _disc_tris.clear(); _screen.clear(); _segs.clear(); _corners.clear(); _head_bvh.clear()
-    _head_sight_bvh.clear()
 
 
 def pickable(ob, scene):

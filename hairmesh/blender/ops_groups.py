@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Riel
-"""Phase 3.6 inside Blender: groups are collections (D5). The model is the source of truth: a group lives in the
-project JSON, and its collection (tagged hairmesh_id, under the root's collection tree) is a regenerable view
-kept in step by sync_collections after every group operator, where the converted meshes and the live walls of
-the group land. The SELECTED group is part of the selection (S.sel), as the original selects a group in its
-outliner (since 15/10/2026, U1 of docs/fase-3-ux-revisao.md; from 3.2 to 3.6 the active collection stood for it):
-the Group section of the pies, the HairMesh Menu and the N panel shows the last selected item when it is a group
-(renderProps 8645), new curves are drawn into the group of the selection (targetGroup 6748, ops_draw), and the
-curves of a group in 'auto' mode show while something inside it is selected (activeGroups, 16431). The active
-collection means nothing to the add-on any more.
+"""Native Collections own group organization. The active native Collection is
+the drawing/output destination, independently of the selected source element.
+session.get_project reads native edits before any operator; sync_collections
+persists newly authored groups and explicit source edits in that operator's undo
+step. Existing ordinary folders, native nesting and deletion are preserved.
+
+The legacy group operators below remain for scripts and context actions. The
+duplicate HairMesh Outliner and work-group tree are no longer registered as UI.
 
   hairmesh.add_group (name, parent)      "Create empty group" (the pie, 7919): a group under the selected one (or at the
                                         root), ticked for conversion, selected
@@ -45,8 +44,9 @@ from . import live, naming, owner, select, session
 # ---------------- collections <-> groups ----------------
 
 def root_collection(context, root):
-    """the collection tree of the root (make_root tags it with hairmesh_root), else the scene collection"""
-    return next((c for c in bpy.data.collections if c.get('hairmesh_root') == root.name), None) or context.scene.collection
+    """The project's collection, including a root renamed through Blender."""
+    from . import native_groups
+    return native_groups.root_collection(root) or context.scene.collection
 
 
 def collection_of(root_col, gid):
@@ -61,14 +61,18 @@ def collection_of(root_col, gid):
 
 
 def sync_collections(context, root, P):
-    """The collection tree follows the model: one collection per group (tagged hairmesh_id), named after it, under
-    its parent's collection; the collections of groups the model no longer has go (their objects are relinked to
-    the parent collection). Returns {group id: collection}. The order of the children is not enforced (Blender
-    appends; the model's order rules the pies and the panels). The group's visibility (g.visible, the eye of the
-    original's outliner) is NOT written to the collection's hide flags: disabling the active collection makes
-    Blender drop it as the active one (seen on 15/10/2026), so the switch acts on the model alone — the curves,
-    anchors and live walls of a hidden group are not drawn, picked or shown (isVisible), as in the original."""
+    """Persist a HairMesh edit after the model has read native collection changes.
+
+    Only newly authored groups create collections. Native names, nesting, hiding
+    and removals are read by session.get_project before an operator edits the model.
+    Ordinary Blender folders between source collections are preserved.
+    """
     root_col = root_collection(context, root)
+    if root_col != context.scene.collection:
+        root_col['hairmesh_root'] = root.name
+    from . import native_groups
+    native = native_groups.collections(root)
+    legacy = native_groups.BOUND_KEY not in root
     cols = {None: root_col}
     seen = set()
     names = unique_names(P, naming.held_by_others(root))            # (3.7b: groups that share a name: "X", "X (2)", never Blender's "X.001"; 3.8a: nor a name held elsewhere in the .blend)
@@ -79,15 +83,19 @@ def sync_collections(context, root, P):
             if g is None or g.type != 'group':
                 continue
             parent = cols[g.parent]
-            col = collection_of(root_col, g.id)
+            col = native[g.id][0] if g.id in native else collection_of(root_col, g.id)
             if col is None:
                 col = bpy.data.collections.new(names[g.id])
                 col['hairmesh_id'] = g.id
+                col.hide_viewport = not g.visible
                 parent.children.link(col)
-            elif col.name not in parent.children:
+            elif native[g.id][1] != g.parent:
                 for other in [c for c in bpy.data.collections if col.name in c.children]:
                     other.children.unlink(col)
                 parent.children.link(col)
+            if legacy or g.visible != getattr(g, '_native_visible', g.visible):
+                col.hide_viewport = not g.visible
+            g._native_visible = g.visible
             if col.name != names[g.id] and bpy.data.collections.get(names[g.id]) is None:   # (a name still held: the last pass below, or never when it is not ours)
                 col.name = names[g.id]
             cols[g.id] = col; seen.add(g.id)
@@ -111,6 +119,9 @@ def sync_collections(context, root, P):
     for gid, col in cols.items():                                   # a name a collection gone above (or renamed since) still held: taken now
         if gid is not None and col.name != names[gid] and bpy.data.collections.get(names[gid]) is None:   # (held by something not ours: left)
             col.name = names[gid]
+        if gid is not None:
+            P.items[gid].name = col.name
+    native_groups.bind(root, P)
     return cols
 
 
@@ -160,7 +171,7 @@ def _active(context):
     return root, P, select.selected_group(P, select.load(context.scene.hairmesh).prune(P))
 
 
-NO_GROUP = 'Select a group first (in the HairMesh Outliner, O)'
+NO_GROUP = 'Select a source collection in Blender Outliner'
 
 
 class HAIRMESH_OT_add_group(bpy.types.Operator):
@@ -179,7 +190,9 @@ class HAIRMESH_OT_add_group(bpy.types.Operator):
 
     def execute(self, context):
         root, P, sel = select.current(context)
-        parent = None if self.parent == -2 else self.parent if self.parent >= 0 else select.target_group(P, sel)   # targetGroup (6748)
+        from . import native_groups
+        active = native_groups.active_group(context, root, P)
+        parent = None if self.parent == -2 else self.parent if self.parent >= 0 else active.id if active else None
         if parent is not None and (parent not in P.items or P.items[parent].type != 'group'):
             self.report({'ERROR'}, f'No group {parent} in the project')
             return {'CANCELLED'}
@@ -187,7 +200,9 @@ class HAIRMESH_OT_add_group(bpy.types.Operator):
         mode = self.guides or new_group_guides(context)
         if mode != 'auto':                                          # U2: the preference "Show" for new groups (an addition of the port)
             G.setGuidesMode(P, n, mode)
-        return _finish(context, root, P, Selection([n.id], []), self.report, f'Group "{n.name}" created')   # the new group is the selection (7919): new curves go into it
+        result = _finish(context, root, P, Selection([n.id], []), self.report, f'Collection "{n.name}" created')
+        native_groups.activate(context, root, n.id)
+        return result
 
 
 class HAIRMESH_OT_select_group(bpy.types.Operator):
@@ -219,6 +234,8 @@ class HAIRMESH_OT_select_group(bpy.types.Operator):
         else:
             sel.select_item(gid, self.extend)                       # selectItem (11472)
         G.panelsRendered(P, select.selected_group(P, sel).id if select.selected_group(P, sel) is not None else None)   # the group's panel fills its conv (8668)
+        from . import native_groups
+        native_groups.activate(context, root, gid)
         select.store(context.scene.hairmesh, sel)
         session.save_project(root, P)
         select.redraw(context)
@@ -655,8 +672,9 @@ class HAIRMESH_OT_clear_group_color(bpy.types.Operator):
     def execute(self, context):
         # port of the group panel's "Reset colour" and of the RMB / double click on the outliner's swatch (8649,
         # 8498-8503): it.color = null
+        from . import native_groups
         root, P, sel = select.current(context)
-        g = P.items.get(self.group) if self.group >= 0 else select.selected_group(P, sel)
+        g = P.items.get(self.group) if self.group >= 0 else (native_groups.active_group(context, root, P) or select.selected_group(P, sel))
         if g is None or g.type != 'group':
             self.report({'INFO'} if self.group < 0 else {'ERROR'}, NO_GROUP if self.group < 0 else f'No group {self.group} in the project')
             return {'CANCELLED'}
@@ -683,8 +701,9 @@ def swatch_menu(self, context):
         gid = -1
     else:
         return
+    from . import native_groups
     root, P, sel = select.current(context)
-    g = (P.items.get(gid) if gid >= 0 else select.selected_group(P, sel)) if P is not None else None
+    g = (P.items.get(gid) if gid >= 0 else (native_groups.active_group(context, root, P) or select.selected_group(P, sel))) if P is not None else None
     if g is None or not g.color:
         return
     self.layout.separator()

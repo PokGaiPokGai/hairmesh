@@ -544,11 +544,12 @@ def tube_rows(context, P, t, room):
         rows.append([field('Tip Length', ('prop', 'tube_tip_len', ''))])
     # (item 8 of the lot: the rest as icons, their names in the tooltips and the list menu; lot 1.2b: Convert at the
     # width of its text, the icons apart from it, Copy and Paste a family)
-    rows += [[GAP], [buttons(context, ('op', 'hairmesh.convert_tube', 'Convert to Curves & Walls', 'OUTLINER_OB_SURFACE', {}),
-                             ('op', 'hairmesh.profile_editor', '', 'CURVE_BEZCIRCLE', {'target': 'TUBE'}, {'list_text': 'Edit Profiles'}),
+    rows += [[GAP], [buttons(context, ('op', 'hairmesh.profile_editor', 'Edit Profiles', 'CURVE_BEZCIRCLE', {'target': 'TUBE'}),
                              ('op', 'hairmesh.tube_auto_radius', '', 'FULLSCREEN_ENTER', {}, {'list_text': 'Auto Radius'}),
                              [('op', 'hairmesh.copy_modifier', '', 'COPYDOWN', {}, {'list_text': 'Copy Modifier'}),
                               ('op', 'hairmesh.paste_modifier', '', 'PASTEDOWN', {}, {'list_text': 'Paste Modifier'})])]]
+    rows.append(block('profile_advanced', 'Advanced', 'PREFERENCES',
+                      [[('op', 'hairmesh.convert_tube', 'Convert to Editable Walls', 'OUTLINER_OB_SURFACE', {})]], False))
     return align_fields(rows)
 
 

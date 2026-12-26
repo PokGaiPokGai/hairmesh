@@ -1219,6 +1219,9 @@ def mirrorData(P, data, axis):
 
 def buildConvMesh(P, mesh, T, dbg=None, crown_data=None):
     # port of buildConvMesh (hair-modeler.clean.html:9323); crown_data(P, k) -> MeshData | None (crown.py, subphase e)
+    if mesh.srcProcedural:
+        from .procedural import build
+        return build(P, mesh, crown_data)
     surfs = [s for s in (P.items.get(i) for i in mesh.srcSurfs) if s]
     units = mergeUnits(P, surfs, mesh.parent)
     if not surfs:
@@ -1266,7 +1269,8 @@ def conversionPlan(P, gids=None):
     out = []
     for gid in gids:
         surfs = collect(P, gid, checked, ['surface']); crs = collect(P, gid, checked, ['crown'])
-        if surfs or crs:
+        from .procedural import sources
+        if surfs or crs or sources(P, gid, checked):
             out.append((P.items[gid], len(surfs), len(crs)))
     return out
 
@@ -1294,9 +1298,11 @@ def convert_groups(P, T, gids=None, dbg_per_mesh=None, crown_data=None, register
     meshes = []
     for gid in gids:
         surfs = collect(P, gid, checked, ['surface']); crs = collect(P, gid, checked, ['crown'])
-        if not surfs and not crs:
+        from .procedural import sources
+        procedural = sources(P, gid, checked)
+        if not surfs and not crs and not procedural:
             continue
-        mesh = M.MeshItem(id=P.uid, type='mesh', name=P.items[gid].name + ' mesh', parent=gid, pending=True, srcSurfs=[s.id for s in surfs], srcCrowns=[k.id for k in crs])
+        mesh = M.MeshItem(id=P.uid, type='mesh', name=P.items[gid].name + ' mesh', parent=gid, pending=True, srcSurfs=[s.id for s in surfs], srcCrowns=[k.id for k in crs], srcProcedural=[it.id for it in procedural])
         P.uid += 1
         dbg = {'mergeOpts': {}, 'mergeWhy': {}}
         buildConvMesh(P, mesh, T, dbg, crown_data)

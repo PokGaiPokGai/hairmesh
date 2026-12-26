@@ -102,7 +102,7 @@ class HairMeshPreferences(AddonPreferences):
     bl_idname = PACKAGE
 
     global_shortcut: BoolProperty(name='Global Shortcut (Shift+Alt+H)', description='Toggle the HairMesh tool from anywhere in the 3D View', default=True, update=_on_global)
-    tool_shortcuts: BoolProperty(name='Tool Shortcuts', description='Turn on the keys that work only while the HairMesh tool is active (D, O, 1 / 2 / 3, K, C, Q, Shift+RMB...)', default=True, update=_on_tool)
+    tool_shortcuts: BoolProperty(name='Tool Shortcuts', description='Turn on the keys that work only while the HairMesh tool is active (D, 1 / 2 / 3, K, C, Q, Shift+RMB...)', default=True, update=_on_tool)
     # the tab the HairMesh Menu (D) shows, remembered between openings and sessions (U5, 15/10/2026: as BoxCutter's
     # Box Helper keeps its shape type in its preferences); the items are tool.TABS
     menu_tab: EnumProperty(name='HairMesh Menu Tab', description='Set the tab the HairMesh Menu opens on (the last one used)', items=tab_items, default=0)
@@ -182,7 +182,6 @@ def draw_preferences(p, layout, context):
     col = layout.column()
     col.prop(p, 'global_shortcut')
     col.prop(p, 'tool_shortcuts')
-    col.prop(p, 'outliner_open_on_select')
     row = col.row()
     row.alignment = 'LEFT'                                          # (the name, then Auto / Show at the width of their texts: expanded, they took the whole page)
     row.label(text='Curves of New Groups:')

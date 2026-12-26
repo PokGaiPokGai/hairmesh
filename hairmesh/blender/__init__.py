@@ -5,6 +5,7 @@ the bridge to Blender objects."""
 import bpy
 
 from . import brush, ops_anchorline, convert_op, deferred, draw, icons, import_project, keymaps, live, migrate_op, ops_draw, ops_edges, ops_extra, ops_fill, ops_gizmo, ops_groups, ops_guides, ops_mergepick, ops_crown, ops_isolate, ops_profile, ops_topology, ops_transform, profile_editor, ops_outliner, ops_rib, ops_scissors, ops_select, ops_split, ops_walls, ops_weld, ops_xjunc, ops_zip, owner, prefs, project_ops, props, session, slow, state, tool, ui, updates
+from . import focus, mesh_to_curve
 
 _CLASSES = (import_project.HAIRMESH_OT_import_project, project_ops.HAIRMESH_OT_new_project, project_ops.HAIRMESH_OT_set_head,
             project_ops.HAIRMESH_OT_export_project, project_ops.HAIRMESH_OT_save_project, migrate_op.HAIRMESH_OT_migrate_project, *convert_op.CLASSES)
@@ -15,6 +16,9 @@ _MENUS = ((bpy.types.TOPBAR_MT_file_import, import_project.menu_func_import),
 
 
 def register():
+    from ..core import edit
+    from . import pick
+    edit.head_picker = pick._pick_head
     owner.register()                                                # the owner id Blender stamps on what follows (workspace filter); the filter notice
     props.register()
     icons.register()                                                # icons/hairmesh.png for the buttons and the pies (bpy.utils.previews)
@@ -51,6 +55,8 @@ def register():
     ops_isolate.register()                                          # Isolate and Solo (lot 1.3b, F3)                                         # the HairMesh Outliner (O), U1
     live.register()
     deferred.register()                                             # the conversion sliders' rebuild and undo step when the slider is let go
+    focus.register()
+    mesh_to_curve.register()
     tool.register()                                                 # the WorkSpaceTool: its keymap goes to keyconfigs.addon
     ui.register()
     keymaps.register()                                              # Shift+Alt+H, keyconfigs.addon
@@ -59,11 +65,15 @@ def register():
 
 
 def unregister():
+    from ..core import edit
+    edit.head_picker = None
     slow.unregister()
     draw.unregister()
     keymaps.unregister()
     ui.unregister()
     tool.unregister()
+    mesh_to_curve.unregister()
+    focus.unregister()
     deferred.unregister()
     live.unregister()
     ops_isolate.unregister()

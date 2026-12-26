@@ -1663,9 +1663,21 @@ def _draw_banner(ctx):
         return
     try:
         from ..core.isolate import isoText
-        from . import meshes
+        from . import meshes, native_groups
         P = session.get_project(root)
         b = meshes.banner(P)
+        hm = ctx.scene.hairmesh
+        group = native_groups.active_group(ctx, root, P)
+        status = tool.subtool_name(hm)
+        if hm.subtool == 'DRAW':
+            status += '  ·  ' + (group.name if group else 'New Hair Collection')
+        if P.conv:
+            b = ('Mesh Preview  ·  Keep Mesh / Cancel', 'preview')
+        elif hm.subtool == 'DRAW' or b is None:
+            b = (status, 'live')
+        else:
+            from ..core.conversion import viewOf
+            b = (status + '  ·  ' + ('Mesh Output' if viewOf(P) == 'baked' else 'Source Editing'), 'live')
         iso = isoText(P)[3:]                                        # (lot 1.3b, F3: the pane label of the original, updatePaneDeco 16705)
         if iso:
             b = (f'{b[0]} · {iso}', b[1]) if b is not None else (iso, 'iso')

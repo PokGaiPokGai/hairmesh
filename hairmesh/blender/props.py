@@ -61,7 +61,7 @@ def _known_subtool(self, value, is_set):
 
 def _redraw(self, context):
     for area in context.screen.areas if context.screen else ():
-        if area.type == 'VIEW_3D':
+        if area.type in {'VIEW_3D', 'PROPERTIES'}:
             area.tag_redraw()
 
 
@@ -253,7 +253,8 @@ def _group():
     root, P, sel = _current()
     if P is None:
         return None, None, None
-    return root, P, select.selected_group(P, sel)
+    from . import native_groups
+    return root, P, native_groups.active_group(bpy.context, root, P) or select.selected_group(P, sel)
 
 
 @slow.timed('a field of the Group sheet')
@@ -637,6 +638,9 @@ def sync_rows(hm, P):
 
 
 class HairMeshSceneProps(PropertyGroup):
+    output_scope: EnumProperty(name='Output', items=(('ACTIVE', 'Current Collection', 'The active source collection and its children'),
+                                                     ('MARKED', 'Enabled Collections', 'Collections marked Include in Mesh Output')),
+                              default='ACTIVE', update=_redraw)
     subtool: EnumProperty(name='Sub-tool', items=SUBTOOLS, default='SELECT', update=_leave_pencil, get_transform=_known_subtool)
     cut_mode: EnumProperty(name='Scissors', items=CUT_MODES, default='CURVE', update=_redraw)   # (switched by hairmesh.set_cut_mode: the NURBS mode may start on the selected wall)
     guide_mode: EnumProperty(name='Guides', items=GUIDE_MODES, default='LINE', update=_leave_pencil)   # (4.2; switched by hairmesh.set_guide_mode: leaving the Pencil drops its loop)
@@ -671,8 +675,9 @@ class HairMeshSceneProps(PropertyGroup):
     gizmo_lock_x: BoolProperty(name='Lock X', description='The gizmo never moves the anchors along X (its X handles hide)', default=False, update=_redraw)
     gizmo_lock_y: BoolProperty(name='Lock Y', description='The gizmo never moves the anchors along Y (its Y handles hide)', default=False, update=_redraw)
     gizmo_lock_z: BoolProperty(name='Lock Z', description='The gizmo never moves the anchors along Z (its Z handles hide)', default=False, update=_redraw)
-    sel_curves: StringProperty(name='Selected curves', description='JSON list of curve ids (the model, not objects)', default='[]', options={'HIDDEN'})
-    sel_anchors: StringProperty(name='Selected anchors', description='JSON list of anchor ids', default='[]', options={'HIDDEN'})
+    sel_curves: StringProperty(name='Selected curves', description='JSON list of curve ids (the model, not objects)', default='[]', options={'HIDDEN'}, update=_redraw)
+    sel_anchors: StringProperty(name='Selected anchors', description='JSON list of anchor ids', default='[]', options={'HIDDEN'}, update=_redraw)
+    sel_project: StringProperty(name='Selection Project', description='The project owning these item and anchor ids', default='', options={'HIDDEN'})
     edge_sel: StringProperty(name='Selected edges', description='S.edges of the Edges tool: JSON with the mesh id, its data token, the edges in order and the last picked one', default='', options={'HIDDEN'})
     # the surface panel (3.5): the last selected wall
     wall_flip: BoolProperty(name='Bulge to the Other Side', description='The bulge goes to the other side of the wall', get=_wall_prop('flip', 'bool')[0], set=_wall_prop('flip', 'bool')[1])
@@ -682,13 +687,13 @@ class HairMeshSceneProps(PropertyGroup):
     # the active group (3.6): the group panel of the original (8640-8690) over the active collection's group
     group_name: StringProperty(name='Name', description='The group name (its collection follows the model)', get=_get_group_name, set=_set_group_name)
     group_color: FloatVectorProperty(name='Marker Color', default=(0x4a / 255.0, 0x7f / 255.0, 0xd6 / 255.0), description='The color of the group: its curves and its live walls show it, and its converted meshes too in Viewport Shading > Color > Object (their materials are not changed). The topmost colored group above an item covers the colors below it: then the sheet says "Color from" that group and this swatch, locked, shows that group’s color (the group’s own comes back when that one is cleared). Clear Color (or a right click) takes the color away', subtype='COLOR_GAMMA', size=3, min=0.0, max=1.0, get=_get_group_color, set=_set_group_color)
-    group_visible: BoolProperty(name='Visible', description='Show the group: its curves, anchors and live walls (the eye and the monitor of the collection itself belong to Blender and are not kept in step, since disabling the active collection would make it inactive)', get=_group_flag('visible')[0], set=_group_flag('visible')[1])
+    group_visible: BoolProperty(name='Visible', description='Show this source collection and its guides; synchronized with the native collection monitor switch', get=_group_flag('visible')[0], set=_group_flag('visible')[1])
     group_guides: EnumProperty(name='Curves & Anchors', description='Auto: curves and anchors are shown only while working with something inside this group', items=GUIDE_MODE_ITEMS, get=_group_enum('guides')[0], set=_group_enum('guides')[1])
     group_container: BoolProperty(name='Container', description='Sub-groups inside are converted each on its own (never merged with each other)', get=_group_flag('container')[0], set=_group_flag('container')[1])
     group_loose: BoolProperty(name='Free Curves Visible', description='Curves joined to no wall and no modifier stay shown while the group is not worked on (Auto mode)', get=_group_flag('loose')[0], set=_group_flag('loose')[1])
     group_sym_on: BoolProperty(name='Symmetry', description='Mirror everything inside this group: the mirrored half shows live and goes into the mesh on Convert (a group converted inside one above it is mirrored by the Symmetry of that group there)', get=_group_flag('sym_on')[0], set=_group_flag('sym_on')[1])
     group_sym_axis: EnumProperty(name='Axis', description='The mirror axis (the plane goes through the head center)', items=SYM_AXIS_ITEMS, get=_group_enum('sym_axis')[0], set=_group_enum('sym_axis')[1])
-    group_ticked: BoolProperty(name='Convert This Group', description='Ticked for conversion: the Conversion sliders edit it and Convert makes its mesh', get=_group_flag('ticked')[0], set=_group_flag('ticked')[1])
+    group_ticked: BoolProperty(name='Include in Batch', description='Include this collection when Mesh Output uses Enabled Collections; Current Collection uses the active collection independently', get=_group_flag('ticked')[0], set=_group_flag('ticked')[1])
     # the project's view settings kept in the file (settings.xray, 11318): the curves and anchors drawn through the head
     settings_xray: FloatProperty(name='X-Ray', description='How much the curves and anchors show through the head and the walls (0: hidden behind them)', min=0.0, max=1.0, subtype='FACTOR', get=_get_xray, set=_set_xray)
     settings_show_anchors: BoolProperty(name='Anchors', description='Show every anchor; hidden, the selected ones too, and none can be clicked', get=_view_flag('showAnchors')[0], set=_view_flag('showAnchors')[1])

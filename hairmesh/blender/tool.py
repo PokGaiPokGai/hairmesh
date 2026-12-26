@@ -4,16 +4,9 @@
 switch, and the contextual menus every action is reachable from:
   - the pie (Shift+RMB), a port of the original's openMainPie (11692): anchors selected -> anchor actions, curves ->
     curve actions, else the tools and the project;
-  - the HairMesh Menu (D, as HardOps and BoxCutter open their main menu on D; the popover button of the tool header
-    and of the N panel): a pop-up panel in the style of BoxCutter's Box Helper (HAIRMESH_PT_popup, opened with
-    wm.call_panel keep_open) — since 15/10/2026 (U5 of docs/fase-3-ux-revisao.md) with a column of tab icons on the
-    left and the active tab alone on the right: Selection (the properties of what is selected: the #props panel of
-    the original), Modifiers (key 6), Conversion, Options, Project; the tab is remembered in the preferences; the same
-    content as a plain list menu (HAIRMESH_MT_menu) in Object > HairMesh;
-  - the sub-tool pie (Q, HAIRMESH_MT_subtools): Select / Draw / Scissors, Guides, Crown, the HairMesh Menu and its
-    Modifiers tab.
-Rule of the project (14/10/2026): nothing important lives only in the N panel; menus and pies come first, the N
-panel is a complement. The pop-up and the Q pie are additions of this port (docs/features-adicionadas.md).
+  - selection controls (D), shared with the sidebar;
+  - the sidebar, for selection settings, the drawing group, and mesh output;
+  - the sub-tool pie (Q), plus the complete action list in Object > HairMesh.
 
 The menus are built from pure descriptions (pie_items, popup_tabs / popup_sections, subtool_pie_items; menu_items, the
 actions of Object > HairMesh; the ACT table gives every action its one name, U6) that the draw functions interpret, so
@@ -35,13 +28,13 @@ from ..core import convert as CV, effects as E, groups as G
 from ..core.js import truthy
 from . import coords, fit, icons, keymaps, ops_groups, ops_walls, ops_weld, owner, prefs, props, select, session
 from .props import SUBTOOLS
+from .focus_popup import UNITS as FOCUS_UNITS
 
 TOOL_ID = keymaps.TOOL_ID
 POPUP_ID = 'HAIRMESH_PT_popup'                                      # the HairMesh Menu pop-up panel (D, the header popover)
-POPUP_PROPS = {'name': POPUP_ID, 'keep_open': True}                 # wm.call_panel's properties: keep_open = it stays open when the mouse leaves it, until a click outside it or Esc (kept on purpose, 15/10/2026)
+POPUP_PROPS = {'name': POPUP_ID, 'keep_open': True}
 NAME_PAD = 1.2                                                      # the name of the sub-tool in the tool's header: its margins (subtool_name_units)
 POPUP_UNITS_X = 22                                                  # its width, in UI units, the same in every tab (part 2a of the lot ux7: 16, and 24 for Conversion, made the menu change size between tabs; BoxCutter's helper uses 20)
-TOP_ICON = 1.5                                                      # 4.4, item 4: the scale_x of an icon button of the top row (the sub-tools, the Outliner, Undo / Redo)
 TOP_ICON_W = 2.0                                                    # what a sub-tool's button comes to with it, in units (measured at 1.0 and 1.25)
 TAB_UNITS = 1.8                                                     # the column of tab icons
 BODY_PAD = 0.5                                                      # the pop-up's margins around the active tab (measured: 13.75 units of tab at 16 wide)
@@ -51,9 +44,9 @@ LIST_ROOM = 26.0                                                    # where a pa
 PIE_ROOM = 14.0                                                     # ... in a pie's box
 OUTLINER_ID = 'HAIRMESH_PT_outliner'                                # the HairMesh Outliner pop-up panel (O; ops_outliner.py)
 OUTLINER_PROPS = {'name': OUTLINER_ID, 'keep_open': True}
-OUTLINER_OP = ('op', 'wm.call_panel', 'HairMesh Outliner', 'OUTLINER', dict(OUTLINER_PROPS))   # from a pie slot
+OUTLINER_OP = ('empty',)                                            # group ownership is Blender's native Outliner
 MORE_TOOLS_MENU = ('menu', 'HAIRMESH_MT_more_tools', 'More Tools', 'THREE_DOTS')   # the Q pie's SE: what has no direction of its own
-OUTLINER_OP_S = ('op', 'wm.call_panel', '', 'OUTLINER', dict(OUTLINER_PROPS), {'list_text': 'HairMesh Outliner'})   # the icon button of the pop-up's top row
+OUTLINER_OP_S = ('empty',)
 _prev_tool = None                                                   # the tool active before Shift+Alt+H switched to ours
 
 
@@ -245,7 +238,9 @@ class HAIRMESH_WT_tool(bpy.types.WorkSpaceTool):
             return
         hm = context.scene.hairmesh
         row = layout.row(align=True)
-        row.popover(panel=POPUP_ID, text='', **icons.icon_kw(LOGO))   # the HairMesh Menu (the same pop-up as D)
+        menu = row.operator('wm.call_panel', text='', **icons.icon_kw(LOGO))
+        menu.name = POPUP_ID
+        menu.keep_open = POPUP_PROPS['keep_open']
         for key, _label, _d, icon, _n in SUBTOOLS:                  # (icons alone; the active one's name beside them, as in the D)
             row.prop_enum(hm, 'subtool', key, text='', icon=icon)
         name = layout.row()
@@ -267,9 +262,6 @@ class HAIRMESH_WT_tool(bpy.types.WorkSpaceTool):
             layout.operator('hairmesh.new_project', text='New Project...', icon='ADD')
             layout.operator('hairmesh.import_project', text='Import .hairmesh...', icon='IMPORT')   # open an existing project straight away (1d of the manual test of the lot ux5)
         else:
-            layout.label(text=root.get('hairmesh_project', root.name), icon='OUTLINER_OB_EMPTY')
-            head = session.head_object(root)
-            layout.operator('hairmesh.set_head', text='Set Head' if head is None else f'Head: {head.name}', icon='MESH_MONKEY')
             try:
                 P = session.get_project(root)
             except Exception:                                       # (an unreadable project text: the header still draws)
@@ -278,19 +270,20 @@ class HAIRMESH_WT_tool(bpy.types.WorkSpaceTool):
             if P is not None and project_ops.head_off(context, root, P):   # (the head on screen and the project's parted: Head's tooltip says why)
                 layout.label(text=project_ops.HEAD_APART_TEXT, icon='ERROR')
             if P is None:
-                layout.operator('hairmesh.convert', text='Convert', icon='PLAY')
+                layout.label(text='Project data unreadable', icon='ERROR')
                 return
-            # 3.7: Convert, and Confirm / Cancel while a preview is pending, Live / Baked once there are meshes (part 1 of
-            # the lot ux7: dimmed when they would do nothing; the tooltip says why)
-            from ..core import conversion as CONV
-            c = convert_items(P, short=True)
+            if hm.subtool == 'DRAW':
+                from . import native_groups
+                group = native_groups.active_group(context, root, P)
+                layout.menu('HAIRMESH_MT_draw_target', text=group.name if group else 'New Hair Collection', icon='OUTLINER_COLLECTION')
             row = layout.row(align=True)
-            items = [c['convert']] + ([c['confirm'], c['cancel']] if P.conv else [])
-            for it in items:
-                draw_item(row, hm, it)
-            if CONV.meshes(P):
-                row = layout.row(align=True)
-                draw_item(row, hm, c['live']); draw_item(row, hm, c['baked'])
+            if P.conv:
+                row.operator_context = 'INVOKE_REGION_WIN'
+                row.operator('hairmesh.focus_keep_mesh', text='检查替换…' if P.conv.get('replaced') else '保留网格', icon='CHECKMARK')
+                row.operator('hairmesh.cancel_conversion', text='', icon='X')
+            else:
+                from .focus import output_button
+                output_button(row)
 
 
 class HAIRMESH_OT_toggle_tool(bpy.types.Operator):
@@ -405,22 +398,18 @@ SUBTOOL_KEY_IDS = {op.subtool: op.bl_idname for op in SUBTOOL_KEY_OPS}   # 'DRAW
 
 
 class HAIRMESH_OT_open_modifiers(bpy.types.Operator):
-    """Open the HairMesh Menu on the Modifiers tab: Profile, Extra and Topology, with any sub-tool"""
+    """Open HairMesh in Properties to edit the selected modifier"""
     bl_idname = 'hairmesh.open_modifiers'
-    bl_label = 'HairMesh Modifiers Tab'
-    bl_options = {'INTERNAL'}                                       # (no undo step, not in the operator history: the tab is a preference)
+    bl_label = 'HairMesh Modifiers'
+    bl_options = {'INTERNAL'}
 
     @classmethod
     def poll(cls, context):
         return owner.visible(context)
 
     def execute(self, context):
-        p = prefs.get(context)
-        if p is not None:
-            p.menu_tab = 'MODIFIERS'
-        if not bpy.app.background and bpy.ops.wm.call_panel.poll():  # (in background mode its poll says yes and the pop-up crashes: no real window)
-            bpy.ops.wm.call_panel(**POPUP_PROPS)
-        return {'FINISHED'}
+        from .ui import show_properties
+        return show_properties(context, self.report)
 
 
 # ---------------- the contextual menus (openMainPie, 11692) ----------------
@@ -475,7 +464,7 @@ ACT = {
     'set_head': ('hairmesh.set_head', 'Set Head', 'Set Head', 'MESH_MONKEY', {}),
     'convert': ('hairmesh.convert', 'Convert', 'Convert', 'PLAY', {}),
     # 3.7: the original's Confirm / Cancel (10038) and ours, the Live / Baked view
-    'confirm': ('hairmesh.confirm_conversion', 'Confirm Conversion', 'Confirm', 'CHECKMARK', {}),
+    'confirm': ('hairmesh.focus_keep_mesh', 'Confirm Conversion', 'Confirm', 'CHECKMARK', {}),
     'cancel_conv': ('hairmesh.cancel_conversion', 'Cancel Conversion', 'Cancel', 'CANCEL', {}),
     'view_live': ('hairmesh.conversion_view', 'Live View', 'Live', 'MOD_LATTICE', {'mode': 'LIVE'}),
     'view_baked': ('hairmesh.conversion_view', 'Baked View', 'Baked', 'MESH_DATA', {'mode': 'BAKED'}),
@@ -543,7 +532,6 @@ TABS = (('SELECTION', 'Selection', 'The properties and actions of the selected a
         ('CONVERSION', 'Conversion', 'The groups ticked for conversion, the loop step, the sliders, Convert', 'MOD_REMESH', 1),
         ('OPTIONS', 'Viewport', 'What the viewport shows and how it reacts: the live preview, Drag on Head, the X-Ray, the guides', 'VIEW3D', 3),
         ('PROJECT', 'Project', 'The project of the scene: head, save / save as, import, new, migrate hair', 'FILE', 2))   # Project last (1a of the manual test of the lot ux5; the numbers kept: the saved menu_tab stays valid)
-TAB_SPLIT = TAB_UNITS / POPUP_UNITS_X                               # the icon column (the Box Helper: 0.09 of 20 units)
 MAX_ROWS = 20                                                       # (18 until lot 1.2c, item 9.4.4: the owner's call) the budget of a sheet with the blocks as they open by default (visible_rows; tests/test_blender_sheets): never the whole screen
 
 
@@ -1083,7 +1071,12 @@ def is_slider(rna):
     brush's strength or hardness, the conversion's Deviation...), where how much of the bar is full says something; a
     measure or a count (Radius, Rotation, Size, Segments, Density, the loop step, the guides' radii...) is a number
     field, dragged or typed, as Quad Remesher's Quad Count: its soft_min / soft_max only bound a drag"""
-    return rna is not None and rna.type in ('FLOAT', 'INT') and rna.subtype in SLIDER_SUBTYPES
+    if rna is None or rna.type not in ('FLOAT', 'INT'):
+        return False
+    # Unit-only float properties have no subtype enum entry in Blender 5.3.
+    if rna.type == 'FLOAT' and rna.unit != 'NONE':
+        return False
+    return rna.subtype in SLIDER_SUBTYPES
 
 
 # ---- what an item needs to show its text whole (part 2b of the lot ux7: no text is ever cut with "…") ----
@@ -1391,13 +1384,15 @@ def _subtool_buttons():
 def subtool_name(hm):
     """the active sub-tool's name, a label beside the icons: no button changes width with the sub-tool (lot 4.8b: Blender
     reuses the clicked button for a frame, its icon over the new text, and a growing button moved the row under it)"""
+    if hm.subtool == 'DRAW':
+        return {'LOCK': 'Draw Lock', 'ANCHORS': 'Draw Curve', 'FREEHAND': 'Freehand'}[hm.draw_mode]
     return next((label for key, label, _d, _i, _n in SUBTOOLS if key == hm.subtool), '')
 
 
 def subtool_name_units(sc=None):
     """the room of that name: the widest of them whole, with a label's margins and what Blender's clipping keeps (only the
     window shows a cut name: tools/sim_c49b_names.py, on the pixels)"""
-    return max(fit.units(t[1], sc) for t in SUBTOOLS) + NAME_PAD
+    return max(fit.units(label, sc) for label in [*(t[1] for t in SUBTOOLS), 'Draw Lock', 'Draw Curve', 'Freehand']) + NAME_PAD
 
 
 def _selection(context):
@@ -1928,7 +1923,18 @@ def merge_auto_why(P):
 
 
 def conversion_below(context, P, room=ROOM):
-    """the rows of the Conversion tab under the tree: what Convert makes, what the sliders edit, the sliders, Convert"""
+    """Conversion scope, settings, and actions below the project tree."""
+    overview, fields = conversion_settings(context, P)
+    return overview + align_fields(fields) + [[GAP]] + convert_rows(context, P, short=True)
+
+
+def conversion_step_row(context, P):
+    return [field('Loop Step', ('prop', props.measure(P, 'conv_step'), ''),
+                  (1.0, [act('step_from_object', short=True)]))]
+
+
+def conversion_settings(context, P):
+    """Conversion scope and parameter controls, shared by the full settings and the sidebar."""
     t = conv_targets(P)
     idle = False
     plan = ops_groups.plan_of(P)
@@ -1959,7 +1965,7 @@ def conversion_below(context, P, room=ROOM):
     # its eyedropper, Merge Distance to Pick and Auto —; the two checkboxes on one row, apart; G15: gaps between the families)
     mok = merge_dist_why(P) is None
     pick = dim_op(act('merge_dist_pick', short=True), mok); auto = dim_op(act('merge_dist_auto', short=True), merge_auto_why(P) is None)
-    fields = [[field('Loop Step', ('prop', props.measure(P, 'conv_step'), ''), (1.0, [act('step_from_object', short=True)]))],
+    fields = [conversion_step_row(context, P),
               [field('Deviation', ('prop', 'conv_dev', '', *d))],
               [field('Fix Sharp Angles', ('prop', 'conv_straighten', '', *d))],
               [field('Loop Direction', ('prop', 'conv_loop_orient', '', *d))],
@@ -1969,8 +1975,7 @@ def conversion_below(context, P, room=ROOM):
               [buttons(context, ('prop', 'conv_proxy', 'Detail Proxy', *d),   # (1.0.3: the checkbox #detailProxy, between Relax and Merge Shared Trunks as there, 574)
                        ('prop', 'conv_merge_trunks', 'Merge Shared Trunks', *dim(merge_ok and not idle)))],   # (lot 1.2a, decision 16: a checkbox, as Detail Proxy)
               [field('Merge Distance', ('prop', props.measure(P, 'conv_merge_dist'), '', *dim(mok)), (item_need(context, pick), [pick]), (item_need(context, auto), [auto]))]]
-    below += align_fields(fields) + [[GAP]] + convert_rows(context, P, short=True)
-    return below
+    return below, fields
 
 
 def convert_items(P, short=False):
@@ -1983,7 +1988,7 @@ def convert_items(P, short=False):
     # (a radio pair: the current view pressed — clicking it again only says so —; both dimmed with no mesh yet)
     live = (*live[:5], {'depress': view == 'live', **({'active': False} if view is None else {})})
     baked = (*baked[:5], {'depress': view == 'baked', **({'active': False} if view is None else {})})
-    return {'convert': dim_op(act('convert', short=short), not convert_why(P)), 'confirm': dim_op(act('confirm', short=short), pend),
+    return {'convert': dim_op(act('convert', short=short, scope=bpy.context.scene.hairmesh.output_scope), not convert_why(P)), 'confirm': dim_op(act('confirm', short=short), pend),
             'cancel': dim_op(act('cancel_conv', short=short), pend), 'live': live, 'baked': baked}
 
 
@@ -2025,6 +2030,10 @@ def convert_why(P):
     """why Convert makes nothing now (the original's toasts, startConversion 14243 / 10023), else None"""
     from .convert_op import nothing_to_convert
     try:
+        if bpy.context.scene.hairmesh.output_scope == 'ACTIVE':
+            from . import native_groups
+            g = native_groups.active_group(bpy.context, session.find_root(bpy.context), P)
+            return nothing_to_convert(P, [g.id] if g else [])
         return nothing_to_convert(P)
     except Exception:                                               # (drawing must never raise: an inconsistent project)
         return None
@@ -2103,7 +2112,8 @@ def viewport_state(context):
     """(walls, a head to drag on, curves): what the viewport's switches have to act on"""
     from . import pick
     root, P, _sel = select.current(context)
-    walls = bool(P is not None and P.surfaces())
+    from . import live
+    walls = live.has_preview(P)
     head_ok = bool(P is not None and P.head is not None and P.head.visible and pick.head_visible(root))   # (the modal's own test, ops_select: the drag follows the model's head)
     curves = bool(P is not None and any(not c.ring for c in P.curves()))
     return walls, head_ok, curves
@@ -2151,7 +2161,7 @@ def options_rows(context):
     # gap between the switches and the values; the "i" of every row at its end, its place kept when there is none)
     # (rule 7 of lot 1.2b: Live Preview and Drag on Head as checkboxes; the pie keeps its buttons)
     return align_fields([[with_why(buttons(context, ('prop', 'live_preview', 'Live Preview', *dim(walls)), dim_op(act('rebuild', short=True), walls)),
-                                   None if walls else 'No walls yet: the live preview shows them as they are made.')],
+                                   None if walls else '画出发束、发片或添加截面后可预览')],
                          [with_why(buttons(context, ('prop', 'drag_on_head', 'Drag on Head', *dim(head_ok))), head_says)],
                          [GAP],
                          [field('X-Ray', ('prop', 'settings_xray', '', *dim(curves)), (1.0, [why_or_slot(xray_says)]))],
@@ -2224,7 +2234,7 @@ def move_to_group_menu_items(context):
             *ops_groups.move_to_group_items(P, last.parent if last is not None else None)]
 
 
-def curve_rows(context, P, cs, room=ROOM):
+def curve_rows(context, P, cs, room=ROOM, *, include_rib=True):
     """The curve sheet (the original's curve panel, 8690-8731, and its pie's wall items) by category: the curve
     (name, the group it lives in; Move to Group, Delete), then Shape (Roundness, Smoothing, Even Out
     Anchors, Reverse / Recalculate, Optimize / Merge) and Walls (the wall-making items of the original's curve pie
@@ -2243,7 +2253,7 @@ def curve_rows(context, P, cs, room=ROOM):
     from . import ops_rib
     rib = next((k for k in reversed(cs) if truthy(k.rib)), None)     # (1.1f: a flat lock's block; Shape and Walls closed beside it, the 18-row budget)
     rows.append(block('curve_shape_rib' if rib else 'curve_shape', 'Shape', 'CURVE_DATA', shape, rib is None, c['shape_why']))
-    if rib is not None:
+    if rib is not None and include_rib:
         rows.append(ops_rib.curve_block(context, P, rib))
     acts = list(c['walls'])
     if ops_walls.unite_offered(P, select.load(hm).prune(P).items):
@@ -2285,7 +2295,7 @@ def pair(a, b, width=ROOM):
     return [[a], [b]]
 
 
-def anchor_rows(context, P, anchors):
+def anchor_rows(context, P, anchors, *, include_rib=True):
     """The anchors sheet (the original's anchor panel, 8629-8636, and the 3.4 part of its pie) by category: the
     selection (how many; Delete, Keep Shape), then Shape (Smoothness, Recalculate beside it), Weld / Split / Curves
     (between, through, optimize the selected, split, unweld, rotate junction) and Transform, closed."""
@@ -2300,7 +2310,7 @@ def anchor_rows(context, P, anchors):
     if more:
         rows.append(block('anchor_weld', 'Weld / Split / Curves', 'DECORATE_KEYFRAME', button_rows(context, more, ROOM - BOX_PAD)))
     from . import ops_rib
-    rb = ops_rib.anchor_block(context, P, select.load(hm).prune(P))  # (1.1f: Flat Lock at the Anchor)
+    rb = ops_rib.anchor_block(context, P, select.load(hm).prune(P)) if include_rib else None
     if rb is not None:
         rows.append(rb)
     rows.append(gizmo_block('anchor_transform', context, hm, True))
@@ -2446,64 +2456,59 @@ def subtool_pie_items(context):
 def more_tools_items(context):
     """More Tools (the Q pie's SE): the sub-tools without a direction, then the HairMesh Outliner"""
     from .props import ready_subtools
-    return [*(('op', 'hairmesh.set_subtool', t[1], t[3], {'subtool': t[0], 'activate': True}) for t in ready_subtools() if t[7] is None), OUTLINER_OP]   # (no M / V beside them: a menu only finds keys outside a tool's keymap)
+    return [('op', 'hairmesh.set_subtool', t[1], t[3], {'subtool': t[0], 'activate': True}) for t in ready_subtools() if t[7] is None]
 
 
 def popup_top(context):
     """The row above the tabs: the sub-tool buttons, HairMesh Outliner, and Undo / Redo."""
-    return [*_subtool_buttons(), OUTLINER_OP_S, ('sep',), *(dim_op(it, undo_op(it[4]['redo']).poll()) for it in UNDO_REDO)]
+    return [*_subtool_buttons(), ('sep',), *(dim_op(it, undo_op(it[4]['redo']).poll()) for it in UNDO_REDO)]
 
 
-def selection_rows(context, room=ROOM):
-    """The Selection tab (the #props panel of the original, renderProps 12548: anchors first, else the last selected
-    item — wall, group, curve), each as its sheet by category (anchor_rows, wall_rows, group_rows, curve_rows);
-    nothing selected: New Group and the curves hidden by Auto (U2). `room`: the width it is drawn at. With the
-    Scissors (3.8a), its panel first (renderToolPanel's ✂ Scissors, 8974): the modes, the help, Cut / Cancel."""
-    if context.scene.hairmesh.subtool == 'DRAW':
-        # ours: the Draw page first (the original's Draw has no panel, renderToolPanel 12918), anything selected in a closed block below
-        root, P, sel = select.current(context)
-        if P is None:
-            return _selection_rows(context, room)
+def selection_rows(context, room=ROOM, *, tool_only=False):
+    """Draw the active tool's controls, with the selection sheet in the full menu."""
+    subtool = context.scene.hairmesh.subtool
+    _, P, sel = select.current(context)
+
+    def with_selection(rows):
+        if tool_only:
+            return rows
+        return rows + [block(SUBTOOL_SELECTION[subtool], 'Selection', 'RESTRICT_SELECT_OFF',
+                             _selection_rows(context, room - BOX_PAD), False)]
+
+    if subtool == 'DRAW' and P is not None:
         from .ops_draw import draw_tool_rows
-        return [*draw_tool_rows(context, P, room), block(SUBTOOL_SELECTION['DRAW'], 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
-    if context.scene.hairmesh.subtool == 'SCISSORS':
+        return with_selection(draw_tool_rows(context, P, room, show_group=not tool_only))
+    if subtool == 'SCISSORS':
         from .ops_scissors import scissors_rows
-        return [*scissors_rows(context), block(SUBTOOL_SELECTION['SCISSORS'], 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
-    if context.scene.hairmesh.subtool == 'BRUSH':
+        return with_selection(scissors_rows(context))
+    if subtool == 'BRUSH':
         from .brush import anchor_brush_rows
-        return [*anchor_brush_rows(context), block(SUBTOOL_SELECTION['BRUSH'], 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
-    if context.scene.hairmesh.subtool == 'EDGES':
+        return with_selection(anchor_brush_rows(context))
+    if subtool == 'EDGES':
         from .ops_edges import edges_rows
-        return [*edges_rows(context, room), block(SUBTOOL_SELECTION['EDGES'], 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
-    if context.scene.hairmesh.subtool == 'CROWN':
-        # 4.3: the Crown's panel first (renderToolPanel 8960-8968: the help, Symmetric, + Create), then the selected
-        # crown's sheet (8967: the last crown of S.sel), anything else selected in a closed block below
+        return with_selection(edges_rows(context, room))
+    if subtool == 'CROWN':
         from .ops_crown import crown_rows, crown_tool_rows, selected_crown
-        root, P, sel = select.current(context)
         rows = crown_tool_rows(context, room)
-        k = selected_crown(P, sel) if P is not None else None
-        if k is not None:
-            return rows + crown_rows(context, P, k, room)
-        return [*rows, block(SUBTOOL_SELECTION['CROWN'], 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
-    if context.scene.hairmesh.subtool == 'GUIDES':
-        # 4.2: the Guides' panel first (renderToolPanel 9015-9025: the modes, the help, + Create), then the selected
-        # guide's sheet (or the settings for new guides); anything else selected in a closed block below
-        from .ops_guides import guide_rows, guides_rows, selected_guide
-        root, P, sel = select.current(context)
+        k = selected_crown(P, sel) if P is not None and not tool_only else None
+        return rows + crown_rows(context, P, k, room) if k is not None else with_selection(rows)
+    if subtool == 'GUIDES':
+        from .ops_guides import guide_rows, guides_rows, ring_rows, selected_guide, selected_ring
         rows = guides_rows(context, room)
+        if tool_only:
+            return rows
         g = selected_guide(P, sel) if P is not None else None
         last = select.last_item(P, sel) if P is not None else None
         if g is not None and last is g:
             return rows + _selection_rows(context, room)
-        if g is not None:                                           # (renderToolPanel 9025: the last guide of S.sel, whatever was selected after it)
-            rows = rows + guide_rows(context, P, g, room)
+        if g is not None:
+            rows += guide_rows(context, P, g, room)
         elif P is not None:
-            from .ops_guides import ring_rows, selected_ring
             ring = selected_ring(P, sel)
             if ring is not None:
-                return rows + ring_rows(context, P, ring, room)     # (4.2c: a ring clicked in Guides: its sheet, open)
-        return [*rows, block(SUBTOOL_SELECTION['GUIDES'], 'Selection', 'RESTRICT_SELECT_OFF', _selection_rows(context, room - BOX_PAD), False)]
-    return _selection_rows(context, room)
+                return rows + ring_rows(context, P, ring, room)
+        return with_selection(rows)
+    return [] if tool_only else _selection_rows(context, room)
 
 
 def modifiers_rows(context, room=ROOM):
@@ -2708,7 +2713,7 @@ def menu_items(context):
     else:                                                           # (no project in the scene: dimmed, never gone; their tooltips say why)
         items += [('sep',), *(dim_op(act(k), False) for k in ('convert', 'confirm', 'cancel_conv', 'view_live', 'view_baked'))]
     items += [('sep',), ('op', 'hairmesh.hide_selected', 'Hide Selected', 'HIDE_ON', {}), ('op', 'hairmesh.hide_unselected', 'Hide Unselected', 'HIDE_ON', {}),
-              ('op', 'hairmesh.reveal_hidden', 'Reveal Hidden', 'HIDE_OFF', {}), ('sep',), MENU_OP, OUTLINER_OP]
+              ('op', 'hairmesh.reveal_hidden', 'Reveal Hidden', 'HIDE_OFF', {}), ('sep',), MENU_OP]
     return items
 
 
@@ -2783,9 +2788,20 @@ def draw_item(layout, hm, item, width=None):
             lay = layout.row(align=True); lay.active = opts.get('active', True)   # dimmed, still a button (a group included through a ticked one; part 1 of the lot ux7: an action that would change nothing now)
             lay.enabled = opts.get('enabled', True)                 # (lot 1.2a: the empty place of an "i", WHY_SLOT; an "i" that can be one carries enabled=True: the same row in both states)
             lay.alignment = getattr(layout, 'alignment', 'EXPAND')   # (in a left-aligned column the button keeps its text's width)
-        op = lay.operator(idname, text=txt, emboss=opts.get('emboss', True), depress=opts.get('depress', False), **icons.icon_kw(icon))
-        for k, v in op_props.items():
-            setattr(op, k, v)
+        from .ui import VIEWPORT_ACTIONS
+        routed = bpy.context.area is not None and bpy.context.area.type == 'PROPERTIES' and idname in VIEWPORT_ACTIONS
+        if routed:
+            import json
+            operator = getattr(bpy.ops.hairmesh, idname.split('.')[1])
+            row = lay.row(align=True)
+            row.enabled = bool(_in_view3d(bpy.context, lambda ctx: operator.poll()))
+            op = row.operator('hairmesh.viewport_action', text=txt, emboss=opts.get('emboss', True), **icons.icon_kw(icon))
+            op.action = idname
+            op.arguments = json.dumps(op_props)
+        else:
+            op = lay.operator(idname, text=txt, emboss=opts.get('emboss', True), depress=opts.get('depress', False), **icons.icon_kw(icon))
+            for k, v in op_props.items():
+                setattr(op, k, v)
     elif kind == 'indent':
         for _ in range(item[1]):
             layout.label(text='', icon='BLANK1')                    # the tree's indentation, a row without an arrow: an icon's width, as the outliner's (and the arrow's)
@@ -2816,7 +2832,10 @@ def draw_item(layout, hm, item, width=None):
             lay = layout.row(align=True); lay.active = opts.get('active', True)   # dimmed, still editable (a project default nothing reads)
             lay.enabled = opts.get('enabled', True)                 # locked (Second Surface with no bulge)
             lay.alignment = layout.alignment
-        lay.prop(props.data_of(bpy.context, item[1], hm), item[1], text=item[2], icon=item[3], toggle=True)
+        if item[2]:
+            lay.prop(props.data_of(bpy.context, item[1], hm), item[1], text=item[2], toggle=False)
+        else:
+            lay.prop(props.data_of(bpy.context, item[1], hm), item[1], text='', icon=item[3], toggle=True)
     elif kind == 'text':
         for i, line in enumerate(text_lines(item, width if width is not None else ROOM)):
             r = layout.row(align=True)
@@ -3092,55 +3111,17 @@ def draw_rows(layout, hm, rows, width=ROOM, align=True):
 
 
 def draw_popup(layout, context):
-    """The pop-up panel (U5): the sub-tool row on top, then the column of tab icons on the left (the tab remembered
-    in the preferences, as BoxCutter's Box Helper keeps its shape type) and the rows of the active tab alone."""
-    p = prefs.get(context)
-    tab = active_tab(context)
-    layout.ui_units_x = POPUP_UNITS_X                               # every tab the same width (part 2a of the lot ux7)
-    hm = context.scene.hairmesh
-    top = layout.row(align=True)
-    top.scale_y = 1.3
-    items = popup_top(context)
-    subs = [it for it in items if it[0] == 'subtool']; rest = [it for it in items if it[0] != 'subtool']
-    # (the sub-tools packed on the left at their natural widths, joined, the active one's name after them; the Outliner
-    # and Undo / Redo on the right)
-    right_w = sum(TOP_ICON for it in rest if it[0] != 'sep') + 0.5
-    sp = top.split(factor=1.0 - right_w / POPUP_UNITS_X, align=True)
-    # (a split, not a row sized by ui_units_x: beside the icons a label kept the width of its text, and Blender cut that one to
-    # "Scis..." with room to spare: tools/sim_c49b_names.py, on the pixels)
-    left = sp.split(factor=len(subs) * TOP_ICON_W / (POPUP_UNITS_X - right_w), align=True)
-    bar = left.row(align=True); bar.alignment = 'LEFT'; bar.scale_x = TOP_ICON
-    for it in subs:
-        draw_item(bar, hm, it)
-    left.row().label(text=subtool_name(hm))
-    right = sp.row(align=True); right.alignment = 'RIGHT'
-    for it in rest:
-        draw_item(right, hm, it)
-    layout.separator(factor=0.4)
-    split = layout.split(factor=TAB_SPLIT)
-    col = split.column(align=True)
-    col.scale_y = 1.5
-    if p is not None:
-        col.prop(p, 'menu_tab', expand=True, icon_only=True)
-    else:
-        for _key, _label, _d, icon, _n in TABS:
-            col.label(text='', **icons.icon_kw(icon))
-    col.separator()
-    draw_item(col, hm, HELP_OP)                                     # (item 9: the How To of the sub-tool and its tab, a tooltip and a click away)
-    body = split.column()
-    rows = popup_tabs(context)[tab]
-    if tab in ('SELECTION', 'MODIFIERS'):
-        rows = _modifier_reset_rows(context, rows)
-    draw_rows(body, hm, rows, ROOM)                                 # (the sheets keep within MAX_ROWS with the blocks as designed; a block the user opens may add rows)
+    from .ui import draw_quick_actions
+    draw_quick_actions(layout, context)
 
 
 class HAIRMESH_PT_popup(bpy.types.Panel):
-    """Open the HairMesh Menu (D): the sub-tools, then the tabs Selection / Modifiers / Conversion / Viewport / Project"""
+    """Open quick actions for the current HairMesh project, drawing group, and selection."""
     bl_idname = POPUP_ID
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'HEADER'                                       # drawn only as a popup / popover, never docked (BoxCutter's helper is the same)
     bl_label = 'HairMesh Menu'
-    bl_ui_units_x = POPUP_UNITS_X
+    bl_ui_units_x = FOCUS_UNITS
     if 'POPOVER_PASS_THROUGH_UNDO' in bpy.types.Panel.bl_rna.properties['bl_options'].enum_items:
         bl_options = {'POPOVER_PASS_THROUGH_UNDO'}
 

@@ -25,6 +25,13 @@ load_project_from_blend = session.get_project
 
 
 def collection_of_group(root_col, gid):
+    root = bpy.data.objects.get(root_col.get('hairmesh_root', ''))
+    if root is not None:
+        from .native_groups import REFS_KEY
+        refs = root.get(REFS_KEY)
+        col = refs.get(str(gid)) if refs is not None else None
+        if col is not None and col in bpy.context.scene.collection.children_recursive:
+            return col
     stack = [root_col]
     while stack:
         col = stack.pop()
@@ -34,13 +41,13 @@ def collection_of_group(root_col, gid):
     return root_col
 
 
-def nothing_to_convert(P):
+def nothing_to_convert(P, gids=None):
     """why Convert would make no mesh, in the original's words (startConversion 14243: "Tick the groups to convert";
     10023: "The ticked groups contain no walls" — walls, in the port), else None"""
-    if not [g for g in P.settings.convChecked if g in P.items]:
-        return 'Tick the groups to convert (the Conversion tab)'
-    if not CV.conversionPlan(P):
-        return 'The ticked groups contain no walls'
+    if not [g for g in (P.settings.convChecked if gids is None else gids) if g in P.items]:
+        return 'Choose a source collection or enable collections for output'
+    if not CV.conversionPlan(P, gids):
+        return 'The output collections contain no Locks, Profiles, walls or Crowns'
     return None
 
 
@@ -78,14 +85,18 @@ def _why_tooltip(context, fn, doc):
 def _done_report(n, seconds, stats):
     reused = stats.get('reused', 0)
     how = f' ({stats.get("built", n)} built, {reused} unchanged)' if reused else ''
-    return f'HairMesh: {n} mesh{"" if n == 1 else "es"} converted in {seconds:.1f} s{how}. Orange = preview: Confirm or Cancel (D > Conversion)'
+    return f'HairMesh: {n} mesh{"" if n == 1 else "es"} converted in {seconds:.1f} s{how}. Orange = preview: Confirm or Cancel (D or Mesh Output)'
 
 
 class HAIRMESH_OT_convert(bpy.types.Operator):
-    """Convert the ticked groups into quad meshes: a preview (orange) to Confirm or Cancel. The walls and curves converted are hidden; Live / Baked switches the view"""
+    """Generate a mesh preview from Locks, Profiles, Walls and Crowns; Keep Mesh or Cancel. Editable sources are preserved"""
     bl_idname = 'hairmesh.convert'
-    bl_label = 'Convert HairMesh Groups'
+    bl_label = 'Generate HairMesh Mesh'
     bl_options = {'REGISTER', 'UNDO'}
+
+    scope: EnumProperty(name='Output', items=(('MARKED', 'Enabled Collections', 'All collections marked Include in Mesh Output'),
+                                             ('ACTIVE', 'Current Collection', 'The active source collection and its children')),
+                        default='MARKED', options={'SKIP_SAVE'})
 
     @classmethod
     def poll(cls, context):
@@ -95,7 +106,11 @@ class HAIRMESH_OT_convert(bpy.types.Operator):
     def description(cls, context, properties):
         """part 1 of the lot ux7: why Convert, dimmed, would make nothing"""
         def why(P):
-            w = nothing_to_convert(P)
+            from . import native_groups
+            root = find_root(context)
+            group = native_groups.active_group(context, root, P)
+            gids = ([group.id] if group else []) if properties.scope == 'ACTIVE' else None
+            w = nothing_to_convert(P, gids)
             return f'Nothing to convert now: {w[0].lower()}{w[1:]}' if w else None
         return _why_tooltip(context, why, cls.__doc__)
 
@@ -107,7 +122,10 @@ class HAIRMESH_OT_convert(bpy.types.Operator):
         except (ValueError, ProjectFormatError) as e:
             self.report({'ERROR'}, f'Could not read the project: {e}')
             return None
-        why = nothing_to_convert(P)
+        from . import native_groups
+        group = native_groups.active_group(context, self.root, P)
+        self.gids = ([group.id] if group else []) if self.scope == 'ACTIVE' else list(P.settings.convChecked)
+        why = nothing_to_convert(P, self.gids)
         if why:                                                     # the original's toasts (startConversion 14243, 10023): before any table is built
             self.report({'INFO'}, why)
             return None
@@ -115,7 +133,7 @@ class HAIRMESH_OT_convert(bpy.types.Operator):
         self.t0 = time.perf_counter()
         self.reuse, self.stats = meshes.reuser(self.root, P)         # (the earlier meshes captured now: startConversion cancels a pending conversion first)
         self.cold = (session.runtime(self.root) or {}).get('rows') is None
-        self.steps = CONV.startConversionSteps(P, lambda: meshes.tables(self.root, P), CR.crownData, self._reuse, replace=True)
+        self.steps = CONV.startConversionSteps(P, lambda: meshes.tables(self.root, P), CR.crownData, self._reuse, replace=True, gids=self.gids)
         return self.steps
 
     def _reuse(self, mesh):
@@ -141,14 +159,21 @@ class HAIRMESH_OT_convert(bpy.types.Operator):
         steps = self._start(context)
         if steps is None:
             return {'CANCELLED'}
-        with slow.part('the meshes built (startConversion)') as what:
-            while True:
-                try:
-                    next(steps)
-                except StopIteration as e:
-                    msg = e.value
-                    break
-            what[0] = f'{self.stats.get("built", 0)} built, {self.stats.get("reused", 0)} reused'
+        try:
+            with slow.part('the meshes built (startConversion)') as what:
+                while True:
+                    try:
+                        next(steps)
+                    except StopIteration as e:
+                        msg = e.value
+                        break
+                what[0] = f'{self.stats.get("built", 0)} built, {self.stats.get("reused", 0)} reused'
+        except Exception as e:
+            from . import errorlog
+            errorlog.record('generate mesh')
+            session.forget_model(self.root.name)
+            self.report({'ERROR'}, f'Generation failed: {e}')
+            return {'CANCELLED'}
         return self._finish(context, msg)
 
     # ---- the viewport: one mesh per tick, the progress said ----
@@ -218,21 +243,20 @@ class HAIRMESH_OT_convert(bpy.types.Operator):
 
     def _next_name(self, i):
         if not hasattr(self, '_names'):
-            ticked = {g for g in self.P.settings.convChecked if g in self.P.items}
-            self._names = [self.P.items[g].name + ' mesh' for g in self.P.settings.convChecked
-                           if g in self.P.items and (CV.collect(self.P, g, ticked, ['surface']) or CV.collect(self.P, g, ticked, ['crown']))]
+            self._names = [g.name + ' mesh' for g, _walls, _crowns in CV.conversionPlan(self.P, self.gids)]
         return self._names[i] if i < len(self._names) else ''
 
 
 def _no_pending(P):
-    return None if P is None or P.conv else 'No conversion is pending: Convert first (D > Conversion)'
+    return None if P is None or P.conv else 'No conversion is pending: Convert first (D or Mesh Output)'
 
 
 class HAIRMESH_OT_confirm_conversion(bpy.types.Operator):
     """Keep the converted meshes: the preview becomes the hair mesh; a mesh of these groups from an earlier conversion is refilled in place (its object keeps its name, modifiers, materials and collection)"""
     bl_idname = 'hairmesh.confirm_conversion'
     bl_label = 'Confirm HairMesh Conversion'
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'INTERNAL', 'UNDO'}
+    backup_previous: bpy.props.BoolProperty(default=True, options={'HIDDEN', 'SKIP_SAVE'})
 
     @classmethod
     def poll(cls, context):
@@ -247,11 +271,25 @@ class HAIRMESH_OT_confirm_conversion(bpy.types.Operator):
         if P is None or not P.conv:
             self.report({'INFO'}, _no_pending(P) or 'No HairMesh project')
             return {'CANCELLED'}
+        batch = None
+        if P.conv.get('replaced'):
+            from . import focus_backup
+            try:
+                if self.backup_previous:
+                    batch = focus_backup.create(context, root, P)
+                else:
+                    focus_backup._targets(context, root, P)
+            except focus_backup.BackupError as error:
+                self.report({'WARNING'}, str(error))
+                return {'CANCELLED'}
         pairs = CONV.adoptions(P)                                   # (before Confirm forgets what each pending mesh replaces)
         n = CONV.confirmConversion(P)
         meshes.adopt(context, root, P, pairs)                                   # (lot 1.1d: the user's object of a replaced mesh stays, refilled)
         session.save_project(root, P)
         live.update(context, root)
+        if batch:
+            self.report({'INFO'}, f'已保留 {n} 个网格，{len(batch)} 个副本在「{batch.collection.name}」')
+            return {'FINISHED'}
         self.report({'INFO'}, f'Conversion confirmed: {n} mesh{"" if n == 1 else "es"}')
         return {'FINISHED'}
 
@@ -293,7 +331,7 @@ def view_why(P, mode):
         return NO_PROJECT
     v = CONV.viewOf(P)
     if v is None:
-        return 'No converted meshes yet: Convert first (D > Conversion)'
+        return 'No converted meshes yet: Convert first (D or Mesh Output)'
     if v == mode.lower():
         return ('Already Live: the walls and curves are shown, the meshes hidden' if mode == 'LIVE'
                 else 'Already Baked: the meshes are shown, their walls and curves hidden')

@@ -318,7 +318,7 @@ class HAIRMESH_OT_rib_clear(bpy.types.Operator):
 
 # ---------------- the sheets' rows ----------------
 
-def curve_block(context, P, c):
+def curve_block(context, P, c, *, compact=False):
     """the block of a flat lock's curve sheet (ribCurveProps 7077): a 'block' row"""
     from . import brush, fit
     from .tool import GAP, block, buttons, dim, dim_op, field, item_need
@@ -359,7 +359,11 @@ def curve_block(context, P, c):
     conv_ok = E.ribConvertActs(c)
     conv = dim_op(('op', 'hairmesh.rib_convert', 'Convert to Curves & Walls', 'CHECKMARK', {'curve': c.id}), conv_ok)
     plain = ('op', 'hairmesh.rib_plain', 'Plain Curve', 'CURVE_DATA', {'curve': c.id})
-    rows += [[GAP], [buttons(context, conv, plain)]]             # (G12: both at the width of their texts; the whole row is for the panel's one main action, Convert)
+    if compact:
+        advanced = rows[2:] + [[conv], [plain]]
+        rows = rows[:2] + [block('sidebar_rib_options', 'Advanced', 'PREFERENCES', advanced, False)]
+    else:
+        rows += [[GAP], [buttons(context, conv, plain)]]
     if not conv_ok:
         whys.append(RB.NO_BRANCH if c.ribRings else RB.NO_SHAPE)
     title = f'Volume Branch ({d["n"]} Anchors)' if d['vol'] else 'Flat Lock'

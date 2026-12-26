@@ -87,6 +87,7 @@ TOOL_ITEMS = (
     # gizmo, on E since 3.8b, went to W (Move in Maya, Unity and Unreal; next to E)
     ('hairmesh.extrude_anchor', {'type': 'E', 'value': 'PRESS'}, {}),                         # E: HairMesh Extrude Curve (else Blender's E)
     ('hairmesh.extrude_wall', {'type': 'E', 'value': 'PRESS'}, {}),                           # E with a wall (or its two curves) selected and no anchor (lot 1.4c, phase 2b): thicken its lock; the two polls exclude each other
+    ('hairmesh.focus_drag', {'type': 'W', 'value': 'PRESS', 'shift': True}, {}),
     ('hairmesh.gizmo_move', {'type': 'W', 'value': 'PRESS'}, {}),                             # W: the Move gizmo on the selection (again: off)
     ('hairmesh.gizmo_rotate', {'type': 'NONE', 'value': 'PRESS'}, {}),                        # (no key yet: R is Blender's rotate)
     ('hairmesh.gizmo_scale', {'type': 'NONE', 'value': 'PRESS'}, {}),                         # (no key yet: T is Blender's toolbar)
@@ -103,7 +104,7 @@ TOOL_ITEMS = (
     ('hairmesh.parent_to_last', {'type': 'P', 'value': 'PRESS'}, {}),                         # P: into the group selected last (parentSelection, 12058)
     ('hairmesh.unparent', {'type': 'P', 'value': 'PRESS', 'shift': True}, {}),                # Shift+P: out of the groups (unparentSelection, 12066)
     ('hairmesh.pie', {'type': 'RIGHTMOUSE', 'value': 'PRESS', 'shift': True}, {}),               # Shift+RMB: the context pie ("HairMesh Pie"; 1.1f: our operator keeps the place it opened, for Detect Fill Outline Here)
-    ('wm.call_panel', {'type': 'D', 'value': 'PRESS'}, {'name': 'HAIRMESH_PT_popup', 'keep_open': False}),  # D: quick actions
+    ('hairmesh.show_focus', {'type': 'D', 'value': 'PRESS'}, {}),  # D: beside the selection
     ('wm.call_menu_pie', {'type': 'Q', 'value': 'PRESS'}, {'name': 'HAIRMESH_MT_subtools'}),  # Q: the sub-tool pie (over HardOps's Q, which lives in the 3D View keymap: the tool keymap comes first)
 )
 # Only while the tool is active, in every region of the 3D View (the viewport AND the sidebar with the N panel): the
@@ -186,7 +187,7 @@ def _find_all(km, idname, props):
 
 
 # the items without which the tool does nothing a user would notice: the click of Select and the D (the HairMesh Menu)
-SILENT_WITHOUT = (('hairmesh.select', {}), ('wm.call_panel', {'name': 'HAIRMESH_PT_popup'}))
+SILENT_WITHOUT = (('hairmesh.select', {}), ('hairmesh.show_focus', {}))
 
 
 def tool_keys_off(context=None):

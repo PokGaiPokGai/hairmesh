@@ -479,7 +479,7 @@ def extra_tab_rows(context, room, sheet=None):
 def xmod_rows(context, P, x, room, brush=True):
     """the sheet of an Extra (xmodProps 10389) by kind; `brush`: with its brush's button (the Extra tab above it has one)"""
     from .props import measure
-    from .tool import GAP, align_fields, block, buttons, field, group_label, text, why_item
+    from .tool import GAP, align_fields, block, button_rows, buttons, field, group_label, text, why_item
     from .tool import named_on
     rows = [[('label', named_on(x.name, tube_name(P, x)), ICON.get(x.kind, 'MODIFIER'))],
             [buttons(context, group_label(P, x), ('op', 'hairmesh.delete_selected', 'Delete', 'X', {'keep_shape': False}))]]   # (7042)
@@ -488,13 +488,24 @@ def xmod_rows(context, P, x, room, brush=True):
     paint = [brush_button(context, P), clear] if brush else clear   # (a brush and its Clear: a family, joined)
     if k == 'mask':
         only = TB.onlyList(P, x)
+        # Keep the four actions visible above the variable-height target list.
+        # Preserve the brush's availability and active state. Wrap slim sidebars.
+        actions = []
+        if brush:
+            toggle = paint[0]
+            actions.append((*toggle[:2], '遮罩笔刷', *toggle[3:]))
+        actions.extend(('op', 'hairmesh.extra_mask_op', label, 'NONE', {'op': op})
+                       for op, label in (('CLEAR', '清空'), ('FILL', '填满'), ('INVERT', '反转')))
+        rows += [[GAP], *button_rows(context, actions, room=room)]
+        candidates = _candidates(P, x)
         lst = [[('label', P.items[i].name, ICON.get(P.items[i].kind, 'MODIFIER')), ('op', 'hairmesh.mask_only', '', 'X', {'extra': i, 'remove': True}, {'list_text': f'Remove {P.items[i].name}'})] for i in only]
-        if not lst:
-            lst = [[text('All extras of this modifier — add one with + to limit it.', 'BLANK1')]]   # (7049)
-        rows.append(block('xmod_only', 'Affects Only', 'FILTER', [*lst, [buttons(context, ('menu', 'HAIRMESH_MT_mask_only', 'Add to the List', 'ADD', {'active': bool(_candidates(P, x))}))],
-                                                                 [('prop', 'x_ignore', 'Ignore')]]))
-        rows += [[GAP], [buttons(context, paint, ('op', 'hairmesh.extra_mask_op', 'Fill', 'FACESEL', {'op': 'FILL'}),
-                                 ('op', 'hairmesh.extra_mask_op', 'Invert', 'ARROW_LEFTRIGHT', {'op': 'INVERT'}))]]
+        if not only:
+            lst.append([text('作用于此截面的全部附加效果' if candidates else '此截面还没有可遮罩的附加效果', 'INFO')])
+        if candidates:
+            lst.append([buttons(context, ('menu', 'HAIRMESH_MT_mask_only', '添加到列表', 'ADD'))])
+        if only:
+            lst.append([('prop', 'x_ignore', '排除列表中的效果')])
+        rows.append(block('xmod_only', '作用范围', 'FILTER', lst))
     elif k in ('thick', 'twist'):
         if k == 'twist':
             rows.append([field('Angle at 100%', ('prop', 'x_deg', ''))])

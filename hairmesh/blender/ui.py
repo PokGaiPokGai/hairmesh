@@ -14,7 +14,14 @@ from .ops_draw import HAIRMESH_MT_draw_target
 def room(context, sub=True):
     """the units the rows of a panel get: the sidebar's width less its margins, scroll bar and tabs (a sub-panel a
     little less); the pop-up's width without a region (-b). Part 2b of the lot ux7: the rows wrap and stack by it."""
+    # D is drawn with the viewport as context.region. Its own region starts
+    # at zero width and later includes shadows. Use the panel's content width
+    # on every draw so the first layout and subsequent redraws agree.
     region = getattr(context, 'region', None)
+    if (getattr(getattr(context, 'area', None), 'type', None) == 'VIEW_3D'
+            and (getattr(context, 'region_popup', None) is not None
+                 or getattr(region, 'type', None) == 'TEMPORARY')):
+        return float(tool.FOCUS_UNITS)
     if region is None or region.width <= 0:
         return tool.ROOM
     from .ops_outliner import SIDEBAR_PAD
@@ -189,6 +196,15 @@ class HAIRMESH_MT_workflow_tools(bpy.types.Menu):
     bl_label = 'More HairMesh Tools'
 
     def draw(self, context):
+        layout = self.layout
+        layout.operator_context = 'INVOKE_REGION_WIN'
+        _, P, _sel = select.current(context)
+        if P is not None and P.groups():
+            layout.menu(HAIRMESH_MT_draw_target.bl_idname, text='选择绘制集合', icon='OUTLINER_COLLECTION')
+        layout.operator('hairmesh.new_work_group', text='新建集合并画发束', icon='ADD').draw_lock = True
+        layout.operator('hairmesh.open_properties', text='完整参数 · 扳手页', icon='MODIFIER')
+        layout.menu('HAIRMESH_MT_focus_project', text='项目与头模', icon='FILE_BLEND')
+        layout.separator()
         for key, label, _description, icon, *_rest in props.ready_subtools():
             if key in {'SELECT', 'DRAW'}:
                 continue
@@ -268,36 +284,8 @@ def _selected_lock(P, sel):
 
 
 def draw_quick_actions(layout, context):
-    layout.operator_context = 'INVOKE_REGION_WIN'
-    hm = context.scene.hairmesh
-    root, P, sel = select.current(context)
-    if P is None:
-        if root is not None or session.find_root(context) is not None:
-            layout.label(text='Project text unreadable', icon='ERROR')
-            return
-        for action in ('new_project', 'import'):
-            tool.draw_item(layout, hm, tool.act(action))
-        return
-
-    layout.label(text=tool.subtool_name(hm) if tool.is_active(context) else 'HairMesh', icon='TOOL_SETTINGS')
-    layout.separator()
-    if P.conv:
-        tool.draw_item(layout, hm, tool.act('confirm', text='Confirm Mesh'))
-        tool.draw_item(layout, hm, tool.act('cancel_conv', text='Cancel Preview'))
-        return
-
-    if tool.is_active(context) and hm.subtool == 'DRAW':
-        op = layout.operator('hairmesh.set_subtool', text='Select / Edit', icon='RESTRICT_SELECT_OFF')
-        op.subtool = 'SELECT'; op.activate = True
-    else:
-        layout.operator('hairmesh.draw_lock', icon='GREASEPENCIL')
-    if P.groups():
-        layout.menu(HAIRMESH_MT_draw_target.bl_idname, text='Draw Locks In...', icon='OUTLINER_COLLECTION')
-    layout.operator('hairmesh.new_work_group', text='New Collection and Draw', icon='ADD').draw_lock = True
-    layout.separator()
-    layout.operator('hairmesh.convert', text='Generate Mesh', icon='MESH_DATA').scope = hm.output_scope
-    if sel.items or sel.anchors:
-        layout.operator('hairmesh.open_properties', text='Edit Shape', icon='MODIFIER')
+    from . import focus
+    focus.draw(layout, context)
 
 
 class HAIRMESH_PT_current_tool(bpy.types.Panel):
@@ -317,44 +305,7 @@ class HAIRMESH_PT_current_tool(bpy.types.Panel):
             self.layout.label(text=tool.subtool_name(context.scene.hairmesh))
 
     def draw(self, context):
-        from . import brush, native_groups
-        layout = self.layout
-        hm = context.scene.hairmesh
-        root, P, sel = select.current(context)
-        if P is None:
-            layout.operator('hairmesh.new_project', text='Start Hair on Selected Head', icon='ADD')
-            layout.operator('hairmesh.import_project', text='Import .hairmesh', icon='IMPORT')
-            return
-        active = tool.is_active(context)
-        row = layout.row(align=True)
-        op = row.operator('hairmesh.set_subtool', text='Select', icon='RESTRICT_SELECT_OFF', depress=active and hm.subtool == 'SELECT')
-        op.subtool = 'SELECT'; op.activate = True
-        row.operator('hairmesh.draw_lock', icon='GREASEPENCIL', depress=active and hm.subtool == 'DRAW' and hm.draw_mode == 'LOCK')
-        row.menu(HAIRMESH_MT_workflow_tools.bl_idname, text='', icon='DOWNARROW_HLT')
-        if not active:
-            return
-        if hm.subtool == 'DRAW':
-            layout.prop(hm, 'draw_mode', text='Stroke')
-            g = native_groups.active_group(context, root, P)
-            layout.menu(HAIRMESH_MT_draw_target.bl_idname, text=g.name if g else 'New Hair Collection', icon='OUTLINER_COLLECTION')
-            if hm.draw_mode == 'LOCK':
-                layout.prop(brush.props(context), 'lock_width', text='Width')
-            elif hm.draw_mode == 'FREEHAND':
-                layout.prop(hm, 'draw_project', text='Project On')
-                layout.prop(hm, 'draw_simplify')
-            else:
-                layout.prop(hm, 'draw_anchors', text='Anchors')
-            header, more = layout.panel('hairmesh_stroke_advanced', default_closed=True)
-            header.label(text='Stroke Options')
-            if more is not None:
-                layout_props = more.column()
-                layout_props.prop(hm, 'draw_anchors', text='Anchors')
-                if hm.draw_mode == 'FREEHAND':
-                    layout_props.prop(hm, 'draw_distance')
-        elif hm.subtool != 'SELECT':
-            _rows(layout, context, tool.selection_rows(context, room(context, sub=False), tool_only=True), sub=False)
-        if sel.items or sel.anchors:
-            layout.operator('hairmesh.open_properties', text='Edit Shape', icon='MODIFIER')
+        draw_quick_actions(self.layout, context)
 
 
 class HAIRMESH_PT_selection(bpy.types.Panel):
@@ -364,6 +315,7 @@ class HAIRMESH_PT_selection(bpy.types.Panel):
     bl_context = 'modifier'
     bl_parent_id = 'HAIRMESH_PT_workspace'
     bl_label = 'Shape'
+    bl_options = {'DEFAULT_CLOSED'}
     bl_order = 2
 
     @classmethod
@@ -541,6 +493,7 @@ class HAIRMESH_PT_modifiers(bpy.types.Panel):
     bl_context = 'modifier'
     bl_label = 'Modifiers'
     bl_parent_id = 'HAIRMESH_PT_selection'
+    bl_options = {'DEFAULT_CLOSED'}
     bl_order = 1
 
     @classmethod
@@ -618,6 +571,7 @@ class HAIRMESH_PT_conversion(bpy.types.Panel):
     bl_context = 'modifier'
     bl_parent_id = 'HAIRMESH_PT_workspace'
     bl_label = 'Mesh Output'
+    bl_options = {'DEFAULT_CLOSED'}
     bl_order = 3
 
     @classmethod
@@ -636,35 +590,15 @@ class HAIRMESH_PT_conversion(bpy.types.Panel):
             return
         group = native_groups.active_group(context, root, P)
         active = hm.output_scope == 'ACTIVE'
-        targets = ([group.id] if group else []) if active else P.settings.convChecked
-        scope = layout.row()
-        scope.enabled = not P.conv
-        scope.prop(hm, 'output_scope', text='Scope')
-        if active:
-            layout.label(text=group.name if group else 'Choose a source collection in Outliner', icon='OUTLINER_COLLECTION')
-        prefix = 'group_' if active else 'conv_'
-        if not active or group is not None:
-            attr = props.measure(P, prefix + 'step')
-            layout.prop(props.data_of(context, attr, hm), attr, text='Loop Spacing')
+        from . import focus_output
+        focus_output.draw_output(layout, context, P, _sel)
         if P.conv:
-            meshes = [P.items[i] for i in P.conv['entries']]
-            layout.label(text=f'{len(meshes)} mesh | {sum(len(m.data.faces) for m in meshes):,} faces', icon='MESH_DATA')
-            row = layout.row(align=True)
-            row.operator('hairmesh.confirm_conversion', text='Keep Mesh', icon='CHECKMARK')
-            row.operator('hairmesh.cancel_conversion', text='Cancel', icon='X')
-        else:
-            row = layout.row()
-            row.enabled = bool(CV.conversionPlan(P, targets))
-            row.operator('hairmesh.convert', text='Generate Mesh', icon='MESH_DATA').scope = hm.output_scope
-            if P.of_type('mesh'):
-                actions = tool.convert_items(P)
-                row = layout.row(align=True)
-                tool.draw_item(row, hm, (*actions['live'][:2], 'Edit Source', *actions['live'][3:]))
-                tool.draw_item(row, hm, (*actions['baked'][:2], 'Show Mesh', *actions['baked'][3:]))
+            return
+        prefix = 'group_' if active else 'conv_'
         header, advanced = layout.panel('hairmesh_mesh_output_advanced', default_closed=True)
         header.label(text='Topology Options')
         if advanced is not None:
-            advanced.enabled = not active or group is not None
+            advanced.enabled = (group is not None) if active else bool(P.settings.convChecked)
             advanced.use_property_split = True
             advanced.use_property_decorate = False
             for key in ('dev', 'straighten', 'loop_orient', 'tip_mode', 'relax', 'merge_trunks', 'proxy'):

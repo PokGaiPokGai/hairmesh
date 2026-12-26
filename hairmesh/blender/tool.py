@@ -4,7 +4,7 @@
 switch, and the contextual menus every action is reachable from:
   - the pie (Shift+RMB), a port of the original's openMainPie (11692): anchors selected -> anchor actions, curves ->
     curve actions, else the tools and the project;
-  - quick actions (D), contextual commands that close after use;
+  - selection controls (D), shared with the sidebar;
   - the sidebar, for selection settings, the drawing group, and mesh output;
   - the sub-tool pie (Q), plus the complete action list in Object > HairMesh.
 
@@ -28,10 +28,11 @@ from ..core import convert as CV, effects as E, groups as G
 from ..core.js import truthy
 from . import coords, fit, icons, keymaps, ops_groups, ops_walls, ops_weld, owner, prefs, props, select, session
 from .props import SUBTOOLS
+from .focus_popup import UNITS as FOCUS_UNITS
 
 TOOL_ID = keymaps.TOOL_ID
 POPUP_ID = 'HAIRMESH_PT_popup'                                      # the HairMesh Menu pop-up panel (D, the header popover)
-POPUP_PROPS = {'name': POPUP_ID, 'keep_open': False}
+POPUP_PROPS = {'name': POPUP_ID, 'keep_open': True}
 NAME_PAD = 1.2                                                      # the name of the sub-tool in the tool's header: its margins (subtool_name_units)
 POPUP_UNITS_X = 22                                                  # its width, in UI units, the same in every tab (part 2a of the lot ux7: 16, and 24 for Conversion, made the menu change size between tabs; BoxCutter's helper uses 20)
 TOP_ICON_W = 2.0                                                    # what a sub-tool's button comes to with it, in units (measured at 1.0 and 1.25)
@@ -277,10 +278,12 @@ class HAIRMESH_WT_tool(bpy.types.WorkSpaceTool):
                 layout.menu('HAIRMESH_MT_draw_target', text=group.name if group else 'New Hair Collection', icon='OUTLINER_COLLECTION')
             row = layout.row(align=True)
             if P.conv:
-                row.operator('hairmesh.confirm_conversion', text='Keep Mesh', icon='CHECKMARK')
+                row.operator_context = 'INVOKE_REGION_WIN'
+                row.operator('hairmesh.focus_keep_mesh', text='检查替换…' if P.conv.get('replaced') else '保留网格', icon='CHECKMARK')
                 row.operator('hairmesh.cancel_conversion', text='', icon='X')
             else:
-                row.operator('hairmesh.convert', text='Generate Mesh', icon='MESH_DATA').scope = hm.output_scope
+                from .focus import output_button
+                output_button(row)
 
 
 class HAIRMESH_OT_toggle_tool(bpy.types.Operator):
@@ -461,7 +464,7 @@ ACT = {
     'set_head': ('hairmesh.set_head', 'Set Head', 'Set Head', 'MESH_MONKEY', {}),
     'convert': ('hairmesh.convert', 'Convert', 'Convert', 'PLAY', {}),
     # 3.7: the original's Confirm / Cancel (10038) and ours, the Live / Baked view
-    'confirm': ('hairmesh.confirm_conversion', 'Confirm Conversion', 'Confirm', 'CHECKMARK', {}),
+    'confirm': ('hairmesh.focus_keep_mesh', 'Confirm Conversion', 'Confirm', 'CHECKMARK', {}),
     'cancel_conv': ('hairmesh.cancel_conversion', 'Cancel Conversion', 'Cancel', 'CANCEL', {}),
     'view_live': ('hairmesh.conversion_view', 'Live View', 'Live', 'MOD_LATTICE', {'mode': 'LIVE'}),
     'view_baked': ('hairmesh.conversion_view', 'Baked View', 'Baked', 'MESH_DATA', {'mode': 'BAKED'}),
@@ -1985,7 +1988,7 @@ def convert_items(P, short=False):
     # (a radio pair: the current view pressed — clicking it again only says so —; both dimmed with no mesh yet)
     live = (*live[:5], {'depress': view == 'live', **({'active': False} if view is None else {})})
     baked = (*baked[:5], {'depress': view == 'baked', **({'active': False} if view is None else {})})
-    return {'convert': dim_op(act('convert', short=short), not convert_why(P)), 'confirm': dim_op(act('confirm', short=short), pend),
+    return {'convert': dim_op(act('convert', short=short, scope=bpy.context.scene.hairmesh.output_scope), not convert_why(P)), 'confirm': dim_op(act('confirm', short=short), pend),
             'cancel': dim_op(act('cancel_conv', short=short), pend), 'live': live, 'baked': baked}
 
 
@@ -2027,6 +2030,10 @@ def convert_why(P):
     """why Convert makes nothing now (the original's toasts, startConversion 14243 / 10023), else None"""
     from .convert_op import nothing_to_convert
     try:
+        if bpy.context.scene.hairmesh.output_scope == 'ACTIVE':
+            from . import native_groups
+            g = native_groups.active_group(bpy.context, session.find_root(bpy.context), P)
+            return nothing_to_convert(P, [g.id] if g else [])
         return nothing_to_convert(P)
     except Exception:                                               # (drawing must never raise: an inconsistent project)
         return None
@@ -2105,7 +2112,8 @@ def viewport_state(context):
     """(walls, a head to drag on, curves): what the viewport's switches have to act on"""
     from . import pick
     root, P, _sel = select.current(context)
-    walls = bool(P is not None and P.surfaces())
+    from . import live
+    walls = live.has_preview(P)
     head_ok = bool(P is not None and P.head is not None and P.head.visible and pick.head_visible(root))   # (the modal's own test, ops_select: the drag follows the model's head)
     curves = bool(P is not None and any(not c.ring for c in P.curves()))
     return walls, head_ok, curves
@@ -2153,7 +2161,7 @@ def options_rows(context):
     # gap between the switches and the values; the "i" of every row at its end, its place kept when there is none)
     # (rule 7 of lot 1.2b: Live Preview and Drag on Head as checkboxes; the pie keeps its buttons)
     return align_fields([[with_why(buttons(context, ('prop', 'live_preview', 'Live Preview', *dim(walls)), dim_op(act('rebuild', short=True), walls)),
-                                   None if walls else 'No walls yet: the live preview shows them as they are made.')],
+                                   None if walls else '画出发束、发片或添加截面后可预览')],
                          [with_why(buttons(context, ('prop', 'drag_on_head', 'Drag on Head', *dim(head_ok))), head_says)],
                          [GAP],
                          [field('X-Ray', ('prop', 'settings_xray', '', *dim(curves)), (1.0, [why_or_slot(xray_says)]))],
@@ -3113,7 +3121,7 @@ class HAIRMESH_PT_popup(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'HEADER'                                       # drawn only as a popup / popover, never docked (BoxCutter's helper is the same)
     bl_label = 'HairMesh Menu'
-    bl_ui_units_x = 17
+    bl_ui_units_x = FOCUS_UNITS
     if 'POPOVER_PASS_THROUGH_UNDO' in bpy.types.Panel.bl_rna.properties['bl_options'].enum_items:
         bl_options = {'POPOVER_PASS_THROUGH_UNDO'}
 

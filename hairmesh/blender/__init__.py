@@ -5,6 +5,7 @@ the bridge to Blender objects."""
 import bpy
 
 from . import brush, ops_anchorline, convert_op, deferred, draw, icons, import_project, keymaps, live, migrate_op, ops_draw, ops_edges, ops_extra, ops_fill, ops_gizmo, ops_groups, ops_guides, ops_mergepick, ops_crown, ops_isolate, ops_profile, ops_topology, ops_transform, profile_editor, ops_outliner, ops_rib, ops_scissors, ops_select, ops_split, ops_walls, ops_weld, ops_xjunc, ops_zip, owner, prefs, project_ops, props, session, slow, state, tool, ui, updates
+from . import focus
 
 _CLASSES = (import_project.HAIRMESH_OT_import_project, project_ops.HAIRMESH_OT_new_project, project_ops.HAIRMESH_OT_set_head,
             project_ops.HAIRMESH_OT_export_project, project_ops.HAIRMESH_OT_save_project, migrate_op.HAIRMESH_OT_migrate_project, *convert_op.CLASSES)
@@ -51,6 +52,7 @@ def register():
     ops_isolate.register()                                          # Isolate and Solo (lot 1.3b, F3)                                         # the HairMesh Outliner (O), U1
     live.register()
     deferred.register()                                             # the conversion sliders' rebuild and undo step when the slider is let go
+    focus.register()
     tool.register()                                                 # the WorkSpaceTool: its keymap goes to keyconfigs.addon
     ui.register()
     keymaps.register()                                              # Shift+Alt+H, keyconfigs.addon
@@ -64,6 +66,7 @@ def unregister():
     keymaps.unregister()
     ui.unregister()
     tool.unregister()
+    focus.unregister()
     deferred.unregister()
     live.unregister()
     ops_isolate.unregister()

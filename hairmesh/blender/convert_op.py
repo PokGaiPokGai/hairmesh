@@ -255,7 +255,8 @@ class HAIRMESH_OT_confirm_conversion(bpy.types.Operator):
     """Keep the converted meshes: the preview becomes the hair mesh; a mesh of these groups from an earlier conversion is refilled in place (its object keeps its name, modifiers, materials and collection)"""
     bl_idname = 'hairmesh.confirm_conversion'
     bl_label = 'Confirm HairMesh Conversion'
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'INTERNAL', 'UNDO'}
+    backup_previous: bpy.props.BoolProperty(default=True, options={'HIDDEN', 'SKIP_SAVE'})
 
     @classmethod
     def poll(cls, context):
@@ -270,11 +271,25 @@ class HAIRMESH_OT_confirm_conversion(bpy.types.Operator):
         if P is None or not P.conv:
             self.report({'INFO'}, _no_pending(P) or 'No HairMesh project')
             return {'CANCELLED'}
+        batch = None
+        if P.conv.get('replaced'):
+            from . import focus_backup
+            try:
+                if self.backup_previous:
+                    batch = focus_backup.create(context, root, P)
+                else:
+                    focus_backup._targets(context, root, P)
+            except focus_backup.BackupError as error:
+                self.report({'WARNING'}, str(error))
+                return {'CANCELLED'}
         pairs = CONV.adoptions(P)                                   # (before Confirm forgets what each pending mesh replaces)
         n = CONV.confirmConversion(P)
         meshes.adopt(context, root, P, pairs)                                   # (lot 1.1d: the user's object of a replaced mesh stays, refilled)
         session.save_project(root, P)
         live.update(context, root)
+        if batch:
+            self.report({'INFO'}, f'已保留 {n} 个网格，{len(batch)} 个副本在「{batch.collection.name}」')
+            return {'FINISHED'}
         self.report({'INFO'}, f'Conversion confirmed: {n} mesh{"" if n == 1 else "es"}')
         return {'FINISHED'}
 

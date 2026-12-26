@@ -1550,7 +1550,13 @@ def rebuild_report(root, seconds=None):
     return f'HairMesh: {"every lock" if n is None else f"{n} curves"} rebuilt in {t:.1f} s'
 
 
-NO_WALLS = 'Nothing to rebuild: no walls yet'
+NO_WALLS = '画出发束、发片或添加截面后可重建'
+
+
+def has_preview(P):
+    return bool(P is not None and (P.surfaces() or P.tubes() or P.crowns() or P.caps()
+                                   or P.of_type('skin') or any(c.rib for c in P.curves())))
+
 
 
 class HAIRMESH_OT_live_rebuild(bpy.types.Operator):
@@ -1567,7 +1573,7 @@ class HAIRMESH_OT_live_rebuild(bpy.types.Operator):
     def description(cls, context, properties):
         try:
             P = session.get_project(session.find_root(context))
-            if not P.surfaces():
+            if not has_preview(P):
                 return NO_WALLS
         except Exception:                                           # (a tooltip must never raise)
             pass
@@ -1575,7 +1581,7 @@ class HAIRMESH_OT_live_rebuild(bpy.types.Operator):
 
     def execute(self, context):
         root = session.find_root(context)
-        if not session.get_project(root).surfaces():                # part 1 of the lot ux7: the button is dimmed then
+        if not has_preview(session.get_project(root)):                # part 1 of the lot ux7: the button is dimmed then
             self.report({'INFO'}, NO_WALLS)
             return {'CANCELLED'}
         context.scene.hairmesh.live_preview = True

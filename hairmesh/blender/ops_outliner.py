@@ -1254,7 +1254,14 @@ class HAIRMESH_PT_workspace(bpy.types.Panel):
             self.layout.operator('hairmesh.new_project', text='New Project...', icon='ADD')
             self.layout.operator('hairmesh.import_project', text='Import .hairmesh...', icon='IMPORT')
         else:
-            self.layout.operator('hairmesh.open_sidebar', text='Drawing Tools', icon='GREASEPENCIL')
+            _, P, sel = select.current(context)
+            if P is not None:
+                item = select.last_item(P, sel)
+                who = f'{len(sel.anchors)} 个锚点' if sel.anchors else item.name if item else '未选择元素'
+                self.layout.label(text=who, icon='RESTRICT_SELECT_OFF')
+                if P.conv:
+                    self.layout.label(text='正在预览 · 请保留或取消', icon='MESH_DATA')
+            self.layout.operator('hairmesh.open_sidebar', text='在视口中调整', icon='GREASEPENCIL')
 
 
 class HAIRMESH_PT_outliner_dock(bpy.types.Panel):

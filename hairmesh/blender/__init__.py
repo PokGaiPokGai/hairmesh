@@ -16,6 +16,9 @@ _MENUS = ((bpy.types.TOPBAR_MT_file_import, import_project.menu_func_import),
 
 
 def register():
+    from ..core import edit
+    from . import pick
+    edit.head_picker = pick._pick_head
     owner.register()                                                # the owner id Blender stamps on what follows (workspace filter); the filter notice
     props.register()
     icons.register()                                                # icons/hairmesh.png for the buttons and the pies (bpy.utils.previews)
@@ -61,6 +64,8 @@ def register():
 
 
 def unregister():
+    from ..core import edit
+    edit.head_picker = None
     slow.unregister()
     draw.unregister()
     keymaps.unregister()

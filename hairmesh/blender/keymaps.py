@@ -2,9 +2,10 @@
 # Copyright (C) 2026 Riel
 """The add-on's shortcuts: what they are by default, where they are registered, and how the user's copies are found.
 
-Three keymaps, all in the add-on keyconfig (wm.keyconfigs.addon), so Blender mirrors them into the user keyconfig
+Four keymaps, all in the add-on keyconfig (wm.keyconfigs.addon), so Blender mirrors them into the user keyconfig
 (wm.keyconfigs.user), where every edit the user makes lives and is saved with the preferences:
   - '3D View' (always on): Shift+Alt+H toggles the tool.
+  - 'Mesh' (native mesh edit mode): Ctrl+Shift+C copies the selection to HairMesh curves.
   - '3D View Tool: Object, HairMesh' (only while the tool is active, with priority over the 3D View keymap): the
     tool's own keys, from the D3 table of docs/fase-3-plano-ciclo-nativo.md (O since the UI review of 15/10/2026).
     bpy.utils.register_tool creates this keymap itself, from the WorkSpaceTool's bl_keymap, in the add-on keyconfig.
@@ -18,6 +19,10 @@ from .props import ready_subtools as _ready_subtools
 TOOL_ID = 'hairmesh.tool'
 TOOL_LABEL = 'HairMesh'
 GLOBAL_KM = '3D View'
+MESH_KM = 'Mesh'
+MESH_ITEMS = (
+    ('hairmesh.mesh_to_curve', {'type': 'C', 'value': 'PRESS', 'ctrl': True, 'shift': True}, {}),
+)
 TOOL_KM = f'3D View Tool: Object, {TOOL_LABEL}'                     # the name register_tool gives it (ToolSelectPanelHelper._km_action_simple)
 
 # (operator, event, operator properties). Always on, in the 3D View keymap.
@@ -144,8 +149,8 @@ def register():
     kc = wm.keyconfigs.addon
     if kc is None:
         return
-    for km_name, items in ((GLOBAL_KM, GLOBAL_ITEMS), (GENERIC_KM, GENERIC_ITEMS)):
-        km = kc.keymaps.new(name=km_name, space_type='VIEW_3D')
+    for km_name, items in ((GLOBAL_KM, GLOBAL_ITEMS), (GENERIC_KM, GENERIC_ITEMS), (MESH_KM, MESH_ITEMS)):
+        km = kc.keymaps.new(name=km_name, space_type='EMPTY' if km_name == MESH_KM else 'VIEW_3D')
         for idname, event, props in items:
             kmi = km.keymap_items.new(idname, **event)
             for k, v in props.items():
@@ -222,7 +227,7 @@ def user_items(kc=None):
     wm = bpy.context.window_manager
     kc = kc or wm.keyconfigs.user
     out = []
-    for km_name, items in ((GLOBAL_KM, GLOBAL_ITEMS), (TOOL_KM, TOOL_ITEMS), (GENERIC_KM, GENERIC_ITEMS)):
+    for km_name, items in ((GLOBAL_KM, GLOBAL_ITEMS), (TOOL_KM, TOOL_ITEMS), (GENERIC_KM, GENERIC_ITEMS), (MESH_KM, MESH_ITEMS)):
         km = kc.keymaps.get(km_name)
         # defaults with the same operator and properties (3 and K both call hairmesh.subtool_scissors) share the
         # candidates: the ones still on their default key are paired first, the rest in keymap order
@@ -246,7 +251,7 @@ def user_items(kc=None):
 
 def set_active(which, on):
     """Enables / disables the user's copies: which = 'global' | 'tool' (the tool keymap and the sidebar's F2)."""
-    names = {GLOBAL_KM} if which == 'global' else {TOOL_KM, GENERIC_KM}
+    names = {GLOBAL_KM, MESH_KM} if which == 'global' else {TOOL_KM, GENERIC_KM}
     for km, kmi, (name, *_rest) in user_items():
         if kmi is not None and name in names:
             kmi.active = bool(on)
@@ -263,7 +268,7 @@ def restore_defaults():
     if km is not None:
         km.restore_to_default()
     missing = []
-    for shared in (GLOBAL_KM, GENERIC_KM):                          # the shared keymaps: only our items are touched, item by item
+    for shared in (GLOBAL_KM, GENERIC_KM, MESH_KM):                 # the shared keymaps: only our items are touched, item by item
         km = kc.keymaps.get(shared)
         for _km, kmi, (name, idname, event, props) in user_items(kc):
             if name != shared:
@@ -283,7 +288,7 @@ def restore_defaults():
         for k, v in props.items():
             setattr(kmi.properties, k, v)
     wm.keyconfigs.update()                                          # diffs recomputed: restored items read as unmodified right away
-    return [d for km_, kmi, d in user_items(kc) if kmi is None and d[0] in (GLOBAL_KM, GENERIC_KM)]
+    return [d for km_, kmi, d in user_items(kc) if kmi is None and d[0] in (GLOBAL_KM, GENERIC_KM, MESH_KM)]
 
 
 def event_label(event):
